@@ -1542,15 +1542,17 @@ wex_window_update_effects(struct wex_window *win)
 		 * Keep the shared parameters at the Acrylic quality level; changing
 		 * this per window would make the last committing window affect every
 		 * other window. Mica is separated below by sampling from desktop_tree. */
-		/* A window with the material blend gets these values without the post effects in its own draw (SceneFX,
-		 * wlr_scene_rect_set_backdrop_material): they stay the same for every other blurred surface. */
+		/* The blur is the backdrop blurred and nothing else, as the X11 composer draws it: SceneFX's own post effects
+		 * (brightness 0.85, saturation 1.25, noise 0.03 before) dimmed every blurred surface, a Glass window over a white
+		 * wall read 215, not 255 (B151), and the material blend is fitted to the plain blurred backdrop. With every
+		 * effect neutral SceneFX skips its effects pass. */
 		wlr_scene_set_blur_data(server->scene, (struct blur_data) {
 			.num_passes = 4,
 			.radius = 12,
-			.noise = 0.03f,
-			.brightness = 0.85f,
+			.noise = 0.0f,
+			.brightness = 1.0f,
 			.contrast = 1.0f,
-			.saturation = 1.25f,
+			.saturation = 1.0f,
 		});
 	}
 #endif

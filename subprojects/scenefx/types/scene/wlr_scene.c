@@ -1613,21 +1613,6 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			*/
 			float blur_alpha = 1.0;
 
-			/* wexcomp: a rect with a material blend gets the scene's blur without the post effects (brightness,
-			   contrast, saturation, noise) for its own draw only: scene->blur_data is shared by every blurred
-			   surface, so it is copied, never changed. The cached (optimized) blur is drawn with the scene's
-			   values as before. noise stays a tiny positive value so the effects pass is still taken, as in
-			   the tested configuration. */
-			struct blur_data material_blur = scene->blur_data;
-			struct blur_data *draw_blur = &scene->blur_data;
-			if (scene_rect->backdrop_material && !scene_rect->backdrop_blur_optimized) {
-				material_blur.noise = 0.001f;
-				material_blur.brightness = 1.0f;
-				material_blur.contrast = 1.0f;
-				material_blur.saturation = 1.0f;
-				draw_blur = &material_blur;
-			}
-
 			struct fx_render_blur_pass_options blur_options = {
 				.tex_options = {
 					.base = (struct wlr_render_texture_options) {
@@ -1656,7 +1641,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				},
 				.opaque_region = &opaque_region,
 				.use_optimized_blur = scene_rect->backdrop_blur_optimized,
-				.blur_data = draw_blur,
+				.blur_data = &scene->blur_data,
 				.ignore_transparent = false,
 			};
 			// Render the actual blur behind the surface
