@@ -1542,16 +1542,18 @@ wex_window_update_effects(struct wex_window *win)
 		 * Keep the shared parameters at the Acrylic quality level; changing
 		 * this per window would make the last committing window affect every
 		 * other window. Mica is separated below by sampling from desktop_tree. */
-		/* A window with the material blend (set_material) is fitted to the blurred backdrop itself: the shared blur must
-		 * not darken (brightness), push the colours (saturation) or add noise first, as SceneFX's own post effects do.
-		 * Checked over all windows, so the order of commits does not matter. */
+		/* An Acrylic window with the material blend (set_material) is fitted to the live blurred backdrop itself: the
+		 * shared blur must not darken (brightness), push the colours (saturation) or add noise first, as SceneFX's
+		 * own post effects do (white came out 13 levels low). Checked over all windows, so the order of commits does
+		 * not matter. Mica is left on the old values on purpose: its cached (optimized) blur only showed the backdrop
+		 * under exactly those values on the GPU test (docs/MATERIAL_BLEND_PLAN.md, open item), and its blend does not
+		 * depend on brightness. */
 		bool material = false;
 		struct wex_window *other;
 		if (win->manager) {
 			wl_list_for_each(other, &win->manager->windows, link) {
 				if ((other->effects_blend & 0x80000000u) &&
-				    (other->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA ||
-				     other->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_ACRYLIC)) {
+				    other->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_ACRYLIC) {
 					material = true;
 				}
 			}
