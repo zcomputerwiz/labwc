@@ -2557,7 +2557,13 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		// ensure that the damage isn't expanding past the output's size
 		int32_t damage_width = damage->extents.x2 - damage->extents.x1;
 		int32_t damage_height = damage->extents.y2 - damage->extents.y1;
-		if (damage_width > output_width || damage_height > output_height) {
+		/* wexcomp (B152): with two blurred surfaces in one output the padding that SceneFX saves before a partial redraw
+		   and draws back over the blur artifacts showed stale pixels (a Glass window under an Acrylic window showed a
+		   blurred copy of it with a dark halo, in about two frames in three; WLR_SCENE_DEBUG_DAMAGE=rerender, which takes
+		   the whole-output path below, never did). While a blurred surface is visible the whole output is damaged, so
+		   that path is always taken: more to draw, no saved padding. */
+		if (true || damage_width > output_width || damage_height > output_height) {
+			pixman_region32_union_rect(damage, damage, 0, 0, output_width, output_height);
 			pixman_region32_intersect_rect(damage, damage,
 					0, 0, output_width, output_height);
 			// No need to compensate for blur artifacts when the damage spans
