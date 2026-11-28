@@ -321,6 +321,13 @@ void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
 	glUniform2f(shader->size, clip_box->width, clip_box->height);
 	glUniform2f(shader->position, clip_box->x, clip_box->y);
 	glUniform1f(shader->discard_transparent, fx_options->discard_transparent);
+	glUniform1i(shader->material_blend, fx_options->material_blend);
+	if (fx_options->material_blend) {
+		glUniform3f(shader->material, fx_options->material_y, fx_options->material_opacity,
+			fx_options->material_alpha);
+		glUniform3f(shader->material_tint, fx_options->material_tint[0], fx_options->material_tint[1],
+			fx_options->material_tint[2]);
+	}
 	glUniform1f(shader->radius_top_left, (CORNER_LOCATION_TOP_LEFT & corners) == CORNER_LOCATION_TOP_LEFT ?
 			fx_options->corner_radius : 0);
 	glUniform1f(shader->radius_top_right, (CORNER_LOCATION_TOP_RIGHT & corners) == CORNER_LOCATION_TOP_RIGHT ?

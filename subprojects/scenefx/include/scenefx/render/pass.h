@@ -56,6 +56,10 @@ struct fx_render_texture_options {
 	enum corner_location corners;
 	int corner_radius;
 	bool discard_transparent;
+	// wexcomp: a luminosity blend then a colour blend of the sampled colour (see tex.frag), all 0..1
+	bool material_blend;
+	float material_y, material_opacity, material_alpha;
+	float material_tint[3];
 };
 
 struct fx_render_rect_options {

@@ -70,6 +70,8 @@ struct wex_window {
 	uint32_t effects_backdrop;
 	uint32_t effects_flags;
 	uint32_t effects_tint;
+	/* set_material (v16): 0 or 0x80000000 | lum_y | lum_opacity << 8 | tint_alpha << 16 */
+	uint32_t effects_blend;
 	int32_t effects_left;
 	int32_t effects_top;
 	int32_t effects_right;

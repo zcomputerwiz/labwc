@@ -297,6 +297,9 @@ bool link_tex_program(struct tex_shader *shader, GLint client_version, enum fx_t
 	shader->radius_bottom_left = glGetUniformLocation(prog, "radius_bottom_left");
 	shader->radius_bottom_right = glGetUniformLocation(prog, "radius_bottom_right");
 	shader->discard_transparent = glGetUniformLocation(prog, "discard_transparent");
+	shader->material_blend = glGetUniformLocation(prog, "material_blend");
+	shader->material = glGetUniformLocation(prog, "material");
+	shader->material_tint = glGetUniformLocation(prog, "material_tint");
 
 	return true;
 }
