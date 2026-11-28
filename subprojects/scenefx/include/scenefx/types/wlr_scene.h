@@ -148,6 +148,10 @@ struct wlr_scene_rect {
 	enum corner_location corners;
 	bool backdrop_blur;
 	bool backdrop_blur_optimized;
+	// wexcomp: the blurred backdrop is drawn through a luminosity and a colour blend (all 0..1, see tex.frag)
+	bool backdrop_material;
+	float backdrop_material_y, backdrop_material_opacity, backdrop_material_alpha;
+	float backdrop_material_tint[3];
 
 	bool accepts_input;
 	struct clipped_region clipped_region;
@@ -454,6 +458,13 @@ void wlr_scene_rect_set_backdrop_blur(struct wlr_scene_rect *rect,
 */
 void wlr_scene_rect_set_backdrop_blur_optimized(struct wlr_scene_rect *rect,
 		bool enabled);
+
+/**
+* wexcomp: draws the blurred backdrop through a luminosity blend (lightness y at weight opacity) and a colour blend of
+* tint (rgb) at weight alpha, all 0..1; the rect's own colour should then be transparent
+*/
+void wlr_scene_rect_set_backdrop_material(struct wlr_scene_rect *rect, bool enabled,
+		float y, float opacity, float alpha, const float tint[3]);
 
 /**
  * Add a node displaying a shadow to the scene-graph.

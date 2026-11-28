@@ -37,6 +37,8 @@ static void drop_corner_pieces(struct wex_window *);
 static void drop_effects(struct wex_window *);
 static void handle_manager_set_effects(struct wl_client *, struct wl_resource *,
 	const char *, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, int32_t, int32_t, int32_t);
+static void handle_manager_set_material(struct wl_client *, struct wl_resource *,
+	const char *, uint32_t, uint32_t, uint32_t);
 static void handle_manager_set_thumbnails(struct wl_client *, struct wl_resource *, struct wl_array *);
 static void handle_manager_set_peek(struct wl_client *, struct wl_resource *, const char *, struct wl_array *);
 
@@ -411,6 +413,7 @@ static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.set_shell_keys = handle_manager_set_shell_keys,
 	.hold_keyboard = handle_manager_hold_keyboard,
 	.release_keyboard = handle_manager_release_keyboard,
+	.set_material = handle_manager_set_material,
 };
 
 static void
@@ -1349,6 +1352,33 @@ compute_backdrop_color(uint32_t backdrop, uint32_t flags, uint32_t tint, float c
 	color[3] = a;
 }
 
+#if HAVE_SCENEFX
+/* set_material (v16): a mica or acrylic rect with a blurred backdrop draws it through the luminosity and colour blend
+ * of the SceneFX tex shader instead of a tint over the blur; the rect's own colour is then transparent. The tint's
+ * colour is the one of set_effects (0xAARRGGBB), else the gray default of the material. */
+static void
+apply_backdrop_material(struct wex_window *win, struct wlr_scene_rect *rect)
+{
+	if (!(win->effects_blend & 0x80000000u) ||
+	    (win->effects_backdrop != WEX_WINDOW_MANAGER_V1_BACKDROP_MICA &&
+	     win->effects_backdrop != WEX_WINDOW_MANAGER_V1_BACKDROP_ACRYLIC)) {
+		return;
+	}
+	float tint[3] = { 0.9529f, 0.9529f, 0.9529f };
+	if (win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_TINT) {
+		tint[0] = ((win->effects_tint >> 16) & 0xFF) / 255.0f;
+		tint[1] = ((win->effects_tint >> 8) & 0xFF) / 255.0f;
+		tint[2] = (win->effects_tint & 0xFF) / 255.0f;
+	} else if (win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_DARK) {
+		tint[0] = tint[1] = tint[2] = 0x20 / 255.0f;
+	}
+	static const float clear[4] = { 0.f, 0.f, 0.f, 0.f };
+	wlr_scene_rect_set_backdrop_material(rect, true, (win->effects_blend & 0xFF) / 255.0f,
+		((win->effects_blend >> 8) & 0xFF) / 255.0f, ((win->effects_blend >> 16) & 0xFF) / 255.0f, tint);
+	wlr_scene_rect_set_color(rect, clear);
+}
+#endif
+
 /* Stacking order below content_tree:
  * shadow_tree -> backdrop_tree -> corner_tree -> content_tree
  */
@@ -1512,13 +1542,17 @@ wex_window_update_effects(struct wex_window *win)
 		 * Keep the shared parameters at the Acrylic quality level; changing
 		 * this per window would make the last committing window affect every
 		 * other window. Mica is separated below by sampling from desktop_tree. */
+		/* The blur is the backdrop blurred and nothing else, as the X11 composer draws it: SceneFX's own post effects
+		 * (brightness 0.85, saturation 1.25, noise 0.03 before) dimmed every blurred surface, a Glass window over a white
+		 * wall read 215, not 255 (B151), and the material blend is fitted to the plain blurred backdrop. With every
+		 * effect neutral SceneFX skips its effects pass. */
 		wlr_scene_set_blur_data(server->scene, (struct blur_data) {
 			.num_passes = 4,
 			.radius = 12,
-			.noise = 0.03f,
-			.brightness = 0.85f,
+			.noise = 0.0f,
+			.brightness = 1.0f,
 			.contrast = 1.0f,
-			.saturation = 1.25f,
+			.saturation = 1.0f,
 		});
 	}
 #endif
@@ -1569,6 +1603,7 @@ wex_window_update_effects(struct wex_window *win)
 							if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
 								wlr_scene_rect_set_backdrop_blur_optimized(rect, true);
 							}
+							apply_backdrop_material(win, rect);
 						}
 #endif
 					}
@@ -1585,6 +1620,7 @@ wex_window_update_effects(struct wex_window *win)
 						if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
 							wlr_scene_rect_set_backdrop_blur_optimized(rect, true);
 						}
+						apply_backdrop_material(win, rect);
 					}
 				}
 #endif
@@ -1607,6 +1643,7 @@ wex_window_update_effects(struct wex_window *win)
 						if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
 							wlr_scene_rect_set_backdrop_blur_optimized(rect, true);
 						}
+						apply_backdrop_material(win, rect);
 					}
 #endif
 				}
@@ -1761,6 +1798,7 @@ handle_manager_set_effects(struct wl_client *client,
 	win->effects_backdrop = backdrop;
 	win->effects_flags = flags;
 	win->effects_tint = tint;
+	win->effects_blend = 0;   /* set_effects replaces everything, the material comes after it */
 	win->effects_left = left;
 	win->effects_top = top;
 	win->effects_right = right;
@@ -1784,6 +1822,32 @@ handle_manager_set_effects(struct wl_client *client,
 		win->view->wex_corner_radius = corner_radius;
 	}
 
+	wex_window_update_effects(win);
+}
+
+/* The luminosity and colour blend of a mica or acrylic backdrop (v16): see the protocol's description. Values above 255
+ * are clamped. A window without a mica or acrylic backdrop keeps the values but draws nothing different. */
+static void
+handle_manager_set_material(struct wl_client *client,
+		struct wl_resource *resource,
+		const char *handle,
+		uint32_t lum_y,
+		uint32_t lum_opacity,
+		uint32_t tint_alpha)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	if (!wex_client_is_privileged(client, manager->server)) {
+		wl_resource_post_error(resource, 0, "permission denied");
+		return;
+	}
+	struct wex_window *win = find_window_handle(manager, handle);
+	if (!win) {
+		return;
+	}
+	if (lum_y > 255) lum_y = 255;
+	if (lum_opacity > 255) lum_opacity = 255;
+	if (tint_alpha > 255) tint_alpha = 255;
+	win->effects_blend = 0x80000000u | lum_y | lum_opacity << 8 | tint_alpha << 16;
 	wex_window_update_effects(win);
 }
 
@@ -2803,7 +2867,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 15, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 16, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

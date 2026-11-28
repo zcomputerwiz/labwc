@@ -37,12 +37,44 @@ uniform float radius_bottom_right;
 
 uniform bool discard_transparent;
 
+// Mica and acrylic (wexcomp): a luminosity blend of the sampled colour, then a colour blend of the tint, with the luma
+// weights 0.30, 0.59, 0.11. material is (lightness, luminosity opacity, tint alpha), all 0..1. Off unless material_blend.
+uniform bool material_blend;
+uniform vec3 material;
+uniform vec3 material_tint;
+
+float material_luma(vec3 c) {
+	return dot(c, vec3(0.30, 0.59, 0.11));
+}
+
+vec3 material_set_lum(vec3 c, float l) {
+	c += l - material_luma(c);
+	float n = min(min(c.r, c.g), c.b);
+	float x = max(max(c.r, c.g), c.b);
+	if (n < 0.0) {
+		c = l + (c - l) * l / (l - n);
+	}
+	if (x > 1.0) {
+		c = l + (c - l) * (1.0 - l) / (x - l);
+	}
+	return c;
+}
+
 vec4 sample_texture() {
 #if SOURCE == SOURCE_TEXTURE_RGBA || SOURCE == SOURCE_TEXTURE_EXTERNAL
 	return texture2D(tex, v_texcoord);
 #elif SOURCE == SOURCE_TEXTURE_RGBX
 	return vec4(texture2D(tex, v_texcoord).rgb, 1.0);
 #endif
+}
+
+vec4 shaded_sample() {
+	vec4 color = sample_texture();
+	if (material_blend) {
+		vec3 x = mix(color.rgb, material_set_lum(color.rgb, material.x), material.y);
+		color.rgb = mix(x, material_set_lum(material_tint, material_luma(x)), material.z);
+	}
+	return color;
 }
 
 float corner_alpha(vec2 size, vec2 position, float round_tl, float round_tr, float round_bl, float round_br);
@@ -56,7 +88,7 @@ void main() {
         radius_bottom_left,
         radius_bottom_right
     );
-	gl_FragColor = mix(sample_texture() * alpha, vec4(0.0), corner_alpha);
+	gl_FragColor = mix(shaded_sample() * alpha, vec4(0.0), corner_alpha);
 
 	if (discard_transparent && gl_FragColor.a == 0.0) {
 		discard;

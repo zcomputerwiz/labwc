@@ -265,8 +265,9 @@ bool link_quad_grad_round_program(struct quad_grad_round_shader *shader, GLint c
 }
 
 bool link_tex_program(struct tex_shader *shader, GLint client_version, enum fx_tex_shader_source source) {
-	GLchar frag_src_part[2048];
-	GLchar frag_src[4096];
+	// wexcomp: the material blend in tex.frag made the source longer than the upstream 2048 and 4096 byte buffers
+	GLchar frag_src_part[4096];
+	GLchar frag_src[8192];
 	if (client_version > 2) {
 		snprintf(frag_src_part, sizeof(frag_src_part),
 			tex_frag_gles3_src, source);
@@ -297,6 +298,9 @@ bool link_tex_program(struct tex_shader *shader, GLint client_version, enum fx_t
 	shader->radius_bottom_left = glGetUniformLocation(prog, "radius_bottom_left");
 	shader->radius_bottom_right = glGetUniformLocation(prog, "radius_bottom_right");
 	shader->discard_transparent = glGetUniformLocation(prog, "discard_transparent");
+	shader->material_blend = glGetUniformLocation(prog, "material_blend");
+	shader->material = glGetUniformLocation(prog, "material");
+	shader->material_tint = glGetUniformLocation(prog, "material_tint");
 
 	return true;
 }

@@ -119,6 +119,10 @@ struct tex_shader {
 	GLint radius_bottom_right;
 
 	GLint discard_transparent;
+
+	GLint material_blend;
+	GLint material;
+	GLint material_tint;
 };
 
 bool link_tex_program(struct tex_shader *shader, GLint client_version, enum fx_tex_shader_source source);

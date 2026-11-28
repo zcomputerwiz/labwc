@@ -694,6 +694,7 @@ struct wlr_scene_rect *wlr_scene_rect_create(struct wlr_scene_tree *parent,
 	scene_rect->clipped_region = clipped_region_get_default();
 	scene_rect->backdrop_blur = false;
 	scene_rect->backdrop_blur_optimized = false;
+	scene_rect->backdrop_material = false;
 
 	scene_node_update(&scene_rect->node, NULL);
 
@@ -734,6 +735,18 @@ void wlr_scene_rect_set_backdrop_blur_optimized(struct wlr_scene_rect *rect,
 		return;
 	}
 	rect->backdrop_blur_optimized = enabled;
+	scene_node_update(&rect->node, NULL);
+}
+
+void wlr_scene_rect_set_backdrop_material(struct wlr_scene_rect *rect, bool enabled,
+		float y, float opacity, float alpha, const float tint[3]) {
+	rect->backdrop_material = enabled;
+	rect->backdrop_material_y = y;
+	rect->backdrop_material_opacity = opacity;
+	rect->backdrop_material_alpha = alpha;
+	if (tint) {
+		memcpy(rect->backdrop_material_tint, tint, sizeof(rect->backdrop_material_tint));
+	}
 	scene_node_update(&rect->node, NULL);
 }
 
@@ -1616,6 +1629,15 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 					.corner_radius = scene_rect->corner_radius * data->scale,
 					.corners = rect_corners,
 					.discard_transparent = false,
+					.material_blend = scene_rect->backdrop_material,
+					.material_y = scene_rect->backdrop_material_y,
+					.material_opacity = scene_rect->backdrop_material_opacity,
+					.material_alpha = scene_rect->backdrop_material_alpha,
+					.material_tint = {
+						scene_rect->backdrop_material_tint[0],
+						scene_rect->backdrop_material_tint[1],
+						scene_rect->backdrop_material_tint[2],
+					},
 				},
 				.opaque_region = &opaque_region,
 				.use_optimized_blur = scene_rect->backdrop_blur_optimized,
