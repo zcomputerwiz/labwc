@@ -1559,7 +1559,9 @@ wex_window_update_effects(struct wex_window *win)
 		wlr_scene_set_blur_data(server->scene, (struct blur_data) {
 			.num_passes = 4,
 			.radius = 12,
-			.noise = material ? 0.0f : 0.03f,
+			/* not 0: with every effect neutral SceneFX skips its effects pass, and the optimized (Mica) blur then
+			 * reads the wrong buffer (a black backdrop); 0.001 keeps the pass and moves a pixel by well under a level */
+			.noise = material ? 0.001f : 0.03f,
 			.brightness = material ? 1.0f : 0.85f,
 			.contrast = 1.0f,
 			.saturation = material ? 1.0f : 1.25f,
