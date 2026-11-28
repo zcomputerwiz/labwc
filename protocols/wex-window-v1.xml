@@ -215,6 +215,16 @@
         that started the sending is no longer down.
       </description>
     </request>
+    <event name="shell_key" since="15">
+      <description summary="a key taken from a native program">
+        keysym is the key's keysym without modifiers (level 1), modifiers the
+        shell_key_modifiers held when the key changed state, and state a
+        wl_keyboard.key_state (1 pressed, 0 released).
+      </description>
+      <arg name="keysym" type="uint"/>
+      <arg name="modifiers" type="uint"/>
+      <arg name="state" type="uint"/>
+    </event>
     <request name="set_material" since="16">
       <description summary="the luminosity and colour blend of a window's material">
         Privileged clients only. For the window named by the shared handle
@@ -237,16 +247,6 @@
       <arg name="lum_opacity" type="uint"/>
       <arg name="tint_alpha" type="uint"/>
     </request>
-    <event name="shell_key" since="15">
-      <description summary="a key taken from a native program">
-        keysym is the key's keysym without modifiers (level 1), modifiers the
-        shell_key_modifiers held when the key changed state, and state a
-        wl_keyboard.key_state (1 pressed, 0 released).
-      </description>
-      <arg name="keysym" type="uint"/>
-      <arg name="modifiers" type="uint"/>
-      <arg name="state" type="uint"/>
-    </event>
   </interface>
 
   <interface name="wex_render_surface_v1" version="1">
