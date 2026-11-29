@@ -43,6 +43,7 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 #include <string.h>
 #include <sys/wait.h>
 #include <wlr/backend/headless.h>
+#include <wlr/render/pixman.h>
 #include <wlr/backend/multi.h>
 #include <wlr/types/wlr_data_control_v1.h>
 #include <wlr/types/wlr_drm.h>
@@ -593,12 +594,32 @@ server_init(struct server *server)
 	 * supports for shared memory, this configures that for clients.
 	 */
 #if HAVE_SCENEFX
+	/*
+	 * WEX_BLUR: "1" forces the SceneFX renderer (also on software GLES, slow), "0" never uses it. Unset or "auto":
+	 * SceneFX when the standard renderer is a hardware GLES2 one (a DRM render node, not pixman, no software EGL
+	 * device, which wlroots refuses without WLR_RENDERER_ALLOW_SOFTWARE) and WLR_RENDERER does not ask for another
+	 * renderer. Otherwise the standard renderer (pixman, or whatever WLR_RENDERER names) and the materials are tint only.
+	 */
 	const char *wex_blur_env = getenv("WEX_BLUR");
-	if (wex_blur_env && strcmp(wex_blur_env, "1") == 0) {
+	const char *wlr_renderer_env = getenv("WLR_RENDERER");
+	bool want_fx = false;
+	if (wex_blur_env && !strcmp(wex_blur_env, "1")) {
+		want_fx = true;
+	} else if (!wex_blur_env || !*wex_blur_env || !strcmp(wex_blur_env, "auto")) {
+		if (!wlr_renderer_env || !strcmp(wlr_renderer_env, "gles2")) {
+			struct wlr_renderer *probe = wlr_renderer_autocreate(server->backend);
+			want_fx = probe && !wlr_renderer_is_pixman(probe) && wlr_renderer_get_drm_fd(probe) >= 0;
+			if (probe) {
+				wlr_renderer_destroy(probe);
+			}
+			wlr_log(WLR_INFO, "WEX_BLUR auto: hardware renderer %s", want_fx ? "found, using SceneFX" : "not found, tint only");
+		}
+	}
+	if (want_fx) {
 		server->renderer = fx_renderer_create(server->backend);
 		if (server->renderer) {
 			server->fx_renderer = true;
-			wlr_log(WLR_INFO, "Using SceneFX renderer (WEX_BLUR=1)");
+			wlr_log(WLR_INFO, "Using SceneFX renderer");
 		} else {
 			wlr_log(WLR_INFO, "fx_renderer_create failed; falling back to wlr_renderer_autocreate");
 			server->fx_renderer = false;
