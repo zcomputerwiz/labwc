@@ -595,40 +595,18 @@ server_init(struct server *server)
 	 */
 #if HAVE_SCENEFX
 	/*
-	 * WEX_BLUR: "1" forces the SceneFX renderer (also on software GLES, slow), "0" never uses it. Unset or "auto":
-	 * SceneFX when the standard renderer is a hardware GLES2 one (a DRM render node, not pixman, no software EGL
-	 * device, which wlroots refuses without WLR_RENDERER_ALLOW_SOFTWARE) and WLR_RENDERER does not ask for another
-	 * renderer. Otherwise the standard renderer (pixman, or whatever WLR_RENDERER names) and the materials are tint only.
+	 * A SceneFX build runs SceneFX's scene, which asserts (fx_get_renderer, B148) on any other renderer: the SceneFX
+	 * renderer is the only one it can use, with a hardware GLES2 device or, without a render node, Mesa's surfaceless
+	 * EGL (software). The pixman / plain-GLES fallback is the plain build, which is built without -Dscenefx (the
+	 * session script starts wexcomp-fx only when a render node is accessible). WEX_BLUR is no longer read.
 	 */
-	const char *wex_blur_env = getenv("WEX_BLUR");
-	const char *wlr_renderer_env = getenv("WLR_RENDERER");
-	bool want_fx = false;
-	if (wex_blur_env && !strcmp(wex_blur_env, "1")) {
-		want_fx = true;
-	} else if (!wex_blur_env || !*wex_blur_env || !strcmp(wex_blur_env, "auto")) {
-		if (!wlr_renderer_env || !strcmp(wlr_renderer_env, "gles2")) {
-			struct wlr_renderer *probe = wlr_renderer_autocreate(server->backend);
-			want_fx = probe && !wlr_renderer_is_pixman(probe) && wlr_renderer_get_drm_fd(probe) >= 0;
-			if (probe) {
-				wlr_renderer_destroy(probe);
-			}
-			wlr_log(WLR_INFO, "WEX_BLUR auto: hardware renderer %s", want_fx ? "found, using SceneFX" : "not found, tint only");
-		}
+	server->renderer = fx_renderer_create(server->backend);
+	if (!server->renderer) {
+		wlr_log(WLR_ERROR, "unable to create the SceneFX renderer (a SceneFX build cannot use another renderer)");
+		exit(EXIT_FAILURE);
 	}
-	if (want_fx) {
-		server->renderer = fx_renderer_create(server->backend);
-		if (server->renderer) {
-			server->fx_renderer = true;
-			wlr_log(WLR_INFO, "Using SceneFX renderer");
-		} else {
-			wlr_log(WLR_INFO, "fx_renderer_create failed; falling back to wlr_renderer_autocreate");
-			server->fx_renderer = false;
-			server->renderer = wlr_renderer_autocreate(server->backend);
-		}
-	} else {
-		server->fx_renderer = false;
-		server->renderer = wlr_renderer_autocreate(server->backend);
-	}
+	server->fx_renderer = true;
+	wlr_log(WLR_INFO, "Using SceneFX renderer");
 #else
 	server->renderer = wlr_renderer_autocreate(server->backend);
 #endif
