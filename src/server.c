@@ -43,7 +43,6 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 #include <string.h>
 #include <sys/wait.h>
 #include <wlr/backend/headless.h>
-#include <wlr/render/pixman.h>
 #include <wlr/backend/multi.h>
 #include <wlr/types/wlr_data_control_v1.h>
 #include <wlr/types/wlr_drm.h>
@@ -458,20 +457,17 @@ handle_renderer_lost(struct wl_listener *listener, void *data)
 	wlr_log(WLR_INFO, "Re-creating renderer after GPU reset");
 
 #if HAVE_SCENEFX
-	struct wlr_renderer *renderer = NULL;
-	if (server->fx_renderer) {
-		renderer = fx_renderer_create(server->backend);
-		if (renderer) {
-			wlr_log(WLR_INFO, "Re-created SceneFX renderer after GPU reset");
-		}
-	}
+	/*
+	 * A SceneFX build has no other renderer: SceneFX's scene asserts in
+	 * fx_get_renderer (B148) on one that is not the fx renderer, so a failed
+	 * re-creation ends the compositor, as server_init does.
+	 */
+	struct wlr_renderer *renderer = fx_renderer_create(server->backend);
 	if (!renderer) {
-		renderer = wlr_renderer_autocreate(server->backend);
-		server->fx_renderer = false;
-		if (renderer) {
-			wlr_log(WLR_INFO, "Re-created standard wlr_renderer after GPU reset");
-		}
+		wlr_log(WLR_ERROR, "Unable to re-create the SceneFX renderer after GPU reset (a SceneFX build cannot use another renderer)");
+		exit(EXIT_FAILURE);
 	}
+	wlr_log(WLR_INFO, "Re-created SceneFX renderer after GPU reset");
 #else
 	struct wlr_renderer *renderer = wlr_renderer_autocreate(server->backend);
 #endif
