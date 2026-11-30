@@ -276,6 +276,13 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 		if (scene_rect->color[3] != 1) {
 			return;
 		}
+		/* wexcomp (B152): a node with a backdrop blur occludes nothing. The scene graph's occlusion culling stops
+		   what is below an opaque node from being drawn, but another blurred node below it samples the pixels
+		   around and under this one (its blur reaches in), so the undrawn pixels (whatever the buffer held, black
+		   or old content) were blurred into it as a dark halo. */
+		if (scene_rect->backdrop_blur) {
+			return;
+		}
 		if (!wlr_box_empty(&scene_rect->clipped_region.area)) {
 			pixman_region32_fini(opaque);
 			pixman_region32_init_rect(opaque, x, y, width, height);
@@ -301,6 +308,10 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 
 		if (scene_buffer->opacity != 1) {
 			return;
+		}
+
+		if (scene_buffer->backdrop_blur) {
+			return;   /* wexcomp (B152): see the RECT case above */
 		}
 
 		if (scene_buffer->corner_radius > 0) {
