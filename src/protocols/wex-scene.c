@@ -618,6 +618,14 @@ resize_finish(struct wex_scene *scene, uint32_t stage)
 		wlr_xdg_surface_get_geometry(xdg, &geometry);
 		wlr_scene_node_set_position(&views[i]->content_tree->node, -geometry.x, -geometry.y);
 	}
+	/* The frame's node was held at its place from before the transaction (resize_hold) while the frame itself may have
+	 * moved meanwhile: a restore from maximized moves it as the layout request is made (the view's move arrives during
+	 * the transaction and only held the nodes). Put it where the view is wanted (pending: current follows the frame's
+	 * next commit, which sets the node again), or the frame and the native client that is placed relative to it stay at
+	 * the old place, also when the transaction ends by its timeout and the group is dropped (B208 b). */
+	if (scene->frame->view && scene->frame->view->scene_tree)
+		wlr_scene_node_set_position(&scene->frame->view->scene_tree->node,
+			scene->frame->view->pending.x, scene->frame->view->pending.y);
 	if (resize->automatic) {
 		wex_window_v1_send_configured_foreign(scene->frame->resource, resize->group_serial,
 			stage == WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE ?
