@@ -107,6 +107,42 @@ output_apply_gamma(struct output *output)
 	wlr_output_state_finish(&pending);
 }
 
+/*
+ * WineExplorer, B150: WEX_FRAME_TRACE=1 logs the first events of an output's frame loop (output enabled, the frame
+ * signal, the render's commit, the output's commit event and the present event: the page flip) with CLOCK_MONOTONIC
+ * times, the clock of /proc/uptime, so that the time of a screenshot can be set against the first commit and the first
+ * flip. The first 12 of each kind are logged, then every 120th. Off unless the variable is set (and not 0).
+ */
+enum wex_trace_kind {
+	WEX_TRACE_ENABLE, WEX_TRACE_FRAME, WEX_TRACE_RENDER, WEX_TRACE_COMMIT, WEX_TRACE_PRESENT, WEX_TRACE_KINDS
+};
+
+static void
+wex_frame_trace(struct output *output, enum wex_trace_kind kind, const char *detail)
+{
+	static int enabled = -1;
+	static unsigned int counts[WEX_TRACE_KINDS];
+	static const char *const names[WEX_TRACE_KINDS] = { "enable", "frame", "render", "commit", "present" };
+
+	if (enabled < 0) {
+		const char *value = getenv("WEX_FRAME_TRACE");
+		enabled = value && *value && strcmp(value, "0") != 0;
+	}
+	if (!enabled) {
+		return;
+	}
+	unsigned int n = ++counts[kind];
+	if (n > 12 && (n % 120) != 0) {
+		return;
+	}
+	struct timespec now = { 0 };
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	wlr_log(WLR_INFO, "frame-trace t=%ld.%03ld %s %s #%u: %s (enabled=%d commit_seq=%u)",
+		(long)now.tv_sec, now.tv_nsec / 1000000, output->wlr_output->name,
+		names[kind], n, detail, output->wlr_output->enabled,
+		output->wlr_output->commit_seq);
+}
+
 static void
 output_render(struct output *output)
 {
@@ -147,7 +183,9 @@ output_render(struct output *output)
 
 		pending->tearing_page_flip = output_get_tearing_allowance(output);
 
-		lab_wlr_scene_output_commit(scene_output, pending);
+		bool committed = lab_wlr_scene_output_commit(scene_output, pending);
+		wex_frame_trace(output, WEX_TRACE_RENDER,
+			committed ? "scene commit ok" : "scene commit nothing to do or failed");
 	}
 
 	struct timespec now = { 0 };
@@ -171,6 +209,8 @@ output_frame_notify(struct wl_listener *listener, void *data)
 	 * frame - which is typically at 60 Hz.
 	 */
 	struct output *output = wl_container_of(listener, output, frame);
+	wex_frame_trace(output, WEX_TRACE_FRAME,
+		output_is_usable(output) ? "frame signal, output usable" : "frame signal, output not usable");
 	if (!output_is_usable(output)) {
 		return;
 	}
@@ -252,6 +292,10 @@ output_commit_notify(struct wl_listener *listener, void *data)
 {
 	struct output *output = wl_container_of(listener, output, commit);
 	struct server *server = output->server;
+	const struct wlr_output_event_commit *commit_event = data;
+	wex_frame_trace(output, WEX_TRACE_COMMIT,
+		commit_event && commit_event->state && commit_event->state->buffer ?
+			"commit event with a buffer" : "commit event without a buffer");
 	if (!server || !server->wex_window_manager) {
 		return;
 	}
@@ -268,6 +312,8 @@ output_present_notify(struct wl_listener *listener, void *data)
 	struct output *output = wl_container_of(listener, output, present);
 	struct wlr_output_event_present *event = data;
 	struct server *server = output->server;
+	wex_frame_trace(output, WEX_TRACE_PRESENT,
+		event->presented ? "presented (page flip done)" : "not presented");
 	if (!server || !server->wex_window_manager || !event->presented) {
 		return;
 	}
@@ -569,7 +615,9 @@ configure_new_output(struct server *server, struct output *output)
 		output_enable_adaptive_sync(output, true);
 	}
 
-	output_state_commit(output);
+	bool enabled_ok = output_state_commit(output);
+	wex_frame_trace(output, WEX_TRACE_ENABLE,
+		enabled_ok ? "output enabled, state committed" : "output enable commit failed");
 
 	wlr_output_effective_resolution(wlr_output,
 		&output->usable_area.width, &output->usable_area.height);
