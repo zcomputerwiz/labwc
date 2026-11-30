@@ -63,6 +63,7 @@ struct wex_scene {
 	bool state_sync;
 	float scale;
 	int frame_width, frame_height;   /* the last frame size that matched the client box (apply_ring) */
+	enum view_axis laid_out_maximized;   /* the frame's maximized state when `client` was set */
 	struct resize_transaction *resize;
 };
 
@@ -296,6 +297,14 @@ native_committed(struct wl_listener *listener, void *data)
 		if (native->output) wlr_output_schedule_frame(native->output->wlr_output);
 		return;
 	}
+	/* The frame was maximized or restored after the client box was laid out: the native client answers the state
+	 * change (set_maximized on it, view_maximize) with a commit at a size of its own before Wine's layout request for
+	 * the new state arrives, and the request is on its way (the frame's state and its rectangle go out together).
+	 * Keep the group; the request runs the layout transaction (wex_scene_reconfigure). Dropping it here left a
+	 * restored hosted frame at the maximized size (B208 b). */
+	if (scene->frame->view->maximized != scene->laid_out_maximized) {
+		return;
+	}
 	/* An output scale change in progress: the native client commits at the new scale with a size of its own before
 	 * Wine's layout request for that scale arrives (the shell converts the frame first). Keep the group; the request
 	 * runs the layout transaction (wex_scene_reconfigure), which takes the size the client chooses. Dropping it here
@@ -350,6 +359,7 @@ wex_scene_create(struct wex_window *frame, struct view *native, const struct wlr
 	scene->frame = frame;
 	scene->native = native;
 	scene->client = *client;
+	scene->laid_out_maximized = scene->frame->view->maximized;
 	scene->scale = view->output ? view->output->wlr_output->scale : 1;
 	scene->restore_decor = view_get_ssd_mode(native);
 	watch_buffer(&scene->root, root);
@@ -835,6 +845,7 @@ reconfigure_commit(struct wex_scene *scene)
 			scene->native->current.width != client->width ||
 			scene->native->current.height != client->height) return;
 	scene->client = *client;
+	scene->laid_out_maximized = scene->frame->view->maximized;
 	scene->scale = scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
 	resize_finish(scene, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE);
 	apply_ring(scene);
@@ -975,6 +986,7 @@ wex_scene_commit_resize(struct wex_window *frame, uint32_t serial, const struct 
 	struct wlr_box actual = resize->actual, geometry;
 	uint32_t stage = resize->rollback ? WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED : WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE;
 	scene->client = *client;
+	scene->laid_out_maximized = scene->frame->view->maximized;
 	/* Nothing is presented between these node updates: both surface commits
 	 * were processed, then the old retained roots are released in this dispatch. */
 	resize_finish(scene, stage);
