@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include <time.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <math.h>
@@ -64,6 +65,7 @@ struct wex_scene {
 	float scale;
 	int frame_width, frame_height;   /* the last frame size that matched the client box (apply_ring) */
 	enum view_axis laid_out_maximized;   /* the frame's maximized state when `client` was set */
+	uint64_t keep_since;   /* msec of the first native commit that found the frame's state changed since `client` (0: none) */
 	struct resize_transaction *resize;
 };
 
@@ -300,10 +302,25 @@ native_committed(struct wl_listener *listener, void *data)
 	/* The frame was maximized or restored after the client box was laid out: the native client answers the state
 	 * change (set_maximized on it, view_maximize) with a commit at a size of its own before Wine's layout request for
 	 * the new state arrives, and the request is on its way (the frame's state and its rectangle go out together).
-	 * Keep the group; the request runs the layout transaction (wex_scene_reconfigure). Dropping it here left a
-	 * restored hosted frame at the maximized size (B208 b). */
+	 * Keep the group; the request runs the layout transaction (wex_scene_reconfigure), which records the new state.
+	 * Dropping it here left a restored hosted frame at the maximized size (B208 b). A safety cap, not what correctness depends on: from
+	 * the first such commit the group is kept for at most two seconds, the transaction's own timeout; a request that
+	 * never comes (or a native that never answers the restore, KNOWN_BUGS B215) ends here as it did before, with the drop
+	 * below, and logs. */
 	if (scene->frame->view->maximized != scene->laid_out_maximized) {
-		return;
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		uint64_t msec = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+		if (!scene->keep_since) scene->keep_since = msec;
+		if (msec - scene->keep_since < 2000) {
+			return;
+		}
+		/* The state normally ends on its event: the layout transaction records the new state (laid_out_maximized). A
+		 * cap that fires means that event was missed: log it, so it shows up as a bug and not as normal operation. */
+		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
+			"followed; dropping the group (safety cap)");
+	} else {
+		scene->keep_since = 0;
 	}
 	/* An output scale change in progress: the native client commits at the new scale with a size of its own before
 	 * Wine's layout request for that scale arrives (the shell converts the frame first). Keep the group; the request
@@ -360,6 +377,7 @@ wex_scene_create(struct wex_window *frame, struct view *native, const struct wlr
 	scene->native = native;
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
+	scene->keep_since = 0;
 	scene->scale = view->output ? view->output->wlr_output->scale : 1;
 	scene->restore_decor = view_get_ssd_mode(native);
 	watch_buffer(&scene->root, root);
@@ -620,12 +638,18 @@ resize_finish(struct wex_scene *scene, uint32_t stage)
 	}
 	/* The frame's node was held at its place from before the transaction (resize_hold) while the frame itself may have
 	 * moved meanwhile: a restore from maximized moves it as the layout request is made (the view's move arrives during
-	 * the transaction and only held the nodes). Put it where the view is wanted (pending: current follows the frame's
-	 * next commit, which sets the node again), or the frame and the native client that is placed relative to it stay at
-	 * the old place, also when the transaction ends by its timeout and the group is dropped (B208 b). */
-	if (scene->frame->view && scene->frame->view->scene_tree)
-		wlr_scene_node_set_position(&scene->frame->view->scene_tree->node,
-			scene->frame->view->pending.x, scene->frame->view->pending.y);
+	 * the transaction and only held the nodes). Put it where the view is wanted, or the frame and the native client that
+	 * is placed relative to it stay at the old place, also when the transaction ends by its timeout and the group is
+	 * dropped (B208 b). That is the pending position (current follows the frame's next commit, which sets the node
+	 * again), for a completed or failed transaction; a rollback (CANCELLED) only re-configures the native client and
+	 * does not move the frame, so the frame is where it is: current. */
+	if (scene->frame->view && scene->frame->view->scene_tree) {
+		struct view *frame_view = scene->frame->view;
+		bool cancelled = stage == WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED;
+		wlr_scene_node_set_position(&frame_view->scene_tree->node,
+			cancelled ? frame_view->current.x : frame_view->pending.x,
+			cancelled ? frame_view->current.y : frame_view->pending.y);
+	}
 	if (resize->automatic) {
 		wex_window_v1_send_configured_foreign(scene->frame->resource, resize->group_serial,
 			stage == WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE ?
@@ -854,6 +878,7 @@ reconfigure_commit(struct wex_scene *scene)
 			scene->native->current.height != client->height) return;
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
+	scene->keep_since = 0;
 	scene->scale = scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
 	resize_finish(scene, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE);
 	apply_ring(scene);
@@ -995,6 +1020,7 @@ wex_scene_commit_resize(struct wex_window *frame, uint32_t serial, const struct 
 	uint32_t stage = resize->rollback ? WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED : WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE;
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
+	scene->keep_since = 0;
 	/* Nothing is presented between these node updates: both surface commits
 	 * were processed, then the old retained roots are released in this dispatch. */
 	resize_finish(scene, stage);
