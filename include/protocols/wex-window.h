@@ -46,6 +46,33 @@ struct wex_window_manager {
 	uint32_t shell_keys_start;               /* the keycode that started the sending */
 };
 
+struct wex_effects_key {
+	uint32_t backdrop;
+	uint32_t flags;
+	uint32_t tint;
+	uint32_t blend;
+	int32_t left;
+	int32_t top;
+	int32_t right;
+	int32_t bottom;
+	uint32_t corner_radius;
+	int32_t width;
+	int32_t height;
+	int32_t geom_x;
+	int32_t geom_y;
+	int32_t mica_x;
+	int32_t mica_y;
+	int32_t mica_width;
+	int32_t mica_height;
+	uint32_t corner_slice_count;
+	int32_t buffer_scale;
+	float output_scale;
+	bool has_buffer;
+	bool mapped;
+	bool scenefx_active;
+	bool has_mica_blur;
+};
+
 struct wex_window {
 	struct wl_list link;       /* wex_window_manager.windows */
 	struct wex_window_manager *manager;
@@ -78,6 +105,8 @@ struct wex_window {
 	int32_t effects_bottom;
 	struct wlr_scene_tree *shadow_tree;
 	struct wlr_scene_tree *backdrop_tree;
+	struct wex_effects_key effects_key;
+	bool effects_valid;
 
 	/* Live thumbnails (v14) */
 	struct wlr_scene_tree *thumbnail_tree;
