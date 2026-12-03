@@ -101,6 +101,7 @@ release_foreign_association(struct wex_window *frame, bool notify)
 	if (frame->scene) {
 		struct wex_scene *scene = frame->scene;
 		frame->scene = NULL;
+		frame->effects_valid = false;
 		wex_scene_destroy(scene);
 		if (notify && frame->view) {
 			wex_window_send_foreign_focus(frame);
@@ -125,6 +126,7 @@ wex_window_drop_scene(struct wex_window *frame)
 	struct wex_scene *scene = frame->scene;
 	if (!scene) return;
 	frame->scene = NULL;
+	frame->effects_valid = false;
 	wex_scene_destroy(scene);
 	wex_window_send_foreign_focus(frame);
 	if (frame->view) wex_window_v1_send_foreign_group(frame->resource,
@@ -814,6 +816,7 @@ handle_wex_window_commit_foreign(struct wl_client *client, struct wl_resource *r
 	if (frame->foreign && frame->foreign->view && !frame->scene) {
 		frame->scene = wex_scene_create(frame, frame->foreign->view, &rect);
 		if (frame->scene) {
+			frame->effects_valid = false;
 			wex_scene_view_moved(frame->view);
 			wex_foreign_window_update(frame->foreign->view);
 		}
@@ -1155,6 +1158,7 @@ drop_effects(struct wex_window *win)
 {
 	scene_tree_destroy_and_null(&win->backdrop_tree);
 	scene_tree_destroy_and_null(&win->shadow_tree);
+	win->effects_valid = false;
 }
 
 /* The shared Mica blur node blurs the whole desktop layer while it exists: drop it when no window shows Mica. */
@@ -1447,7 +1451,9 @@ wex_window_update_effects(struct wex_window *win)
 	bool blur_enabled = (scenefx_active && is_blur_kind);
 
 	if (scenefx_active) {
-		drop_corner_pieces(win);
+		if (win->corner_pieces || win->corner_tree) {
+			drop_corner_pieces(win);
+		}
 		int r = (win->scene || !has_buffer) ? 0 : win->corner_radius;
 		if (root) {
 			scene_node_set_enabled(&root->node, true);
@@ -1493,6 +1499,7 @@ wex_window_update_effects(struct wex_window *win)
 
 			if (!win->corner_tree || win->num_corner_pieces != count) {
 				drop_corner_pieces(win);
+				win->effects_valid = false;
 				win->corner_tree = wlr_scene_tree_create(win->view->scene_tree);
 				if (win->corner_tree) {
 					wlr_scene_node_set_position(&win->corner_tree->node, -geometry.x, -geometry.y);
@@ -1533,70 +1540,159 @@ wex_window_update_effects(struct wex_window *win)
 		}
 	}
 
-	/* 2. Backdrop */
-	scene_tree_destroy_and_null(&win->backdrop_tree);
-
+	struct wex_effects_key key;
+	memset(&key, 0, sizeof(key));
+	key.backdrop = win->effects_backdrop;
+	key.flags = win->effects_flags;
+	key.tint = win->effects_tint;
+	key.blend = win->effects_blend;
+	key.left = win->effects_left;
+	key.top = win->effects_top;
+	key.right = win->effects_right;
+	key.bottom = win->effects_bottom;
+	key.corner_radius = win->corner_radius;
+	key.width = width;
+	key.height = height;
+	key.geom_x = geometry.x;
+	key.geom_y = geometry.y;
+	key.corner_slice_count = (uint32_t)count;
+	key.buffer_scale = surface->current.scale;
+	key.output_scale = (win->view->output && win->view->output->wlr_output)
+		? win->view->output->wlr_output->scale : 0.0f;
+	key.has_buffer = has_buffer;
+	key.mapped = win->view->mapped;
 #if HAVE_SCENEFX
-	if (blur_enabled && server->scene) {
-		/* SceneFX stores one blur_data in the scene, not in each blur node.
-		 * Keep the shared parameters at the Acrylic quality level; changing
-		 * this per window would make the last committing window affect every
-		 * other window. Mica is separated below by sampling from desktop_tree. */
-		/* The blur is the backdrop blurred and nothing else, as the X11 composer draws it: SceneFX's own post effects
-		 * (brightness 0.85, saturation 1.25, noise 0.03 before) dimmed every blurred surface, a Glass window over a white
-		 * wall read 215, not 255 (B151), and the material blend is fitted to the plain blurred backdrop. With every
-		 * effect neutral SceneFX skips its effects pass. */
-		wlr_scene_set_blur_data(server->scene, (struct blur_data) {
-			.num_passes = 4,
-			.radius = 12,
-			.noise = 0.0f,
-			.brightness = 1.0f,
-			.contrast = 1.0f,
-			.saturation = 1.0f,
-		});
+	key.scenefx_active = scenefx_active;
+	if (blur_enabled && win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA && has_buffer) {
+		struct wlr_box layout = {0};
+		if (server->output_layout) {
+			wlr_output_layout_get_box(server->output_layout, NULL, &layout);
+		}
+		key.mica_x = layout.x;
+		key.mica_y = layout.y;
+		key.mica_width = layout.width;
+		key.mica_height = layout.height;
+		key.has_mica_blur = (server->mica_blur != NULL);
 	}
 #endif
 
-	if (win->effects_backdrop != WEX_WINDOW_MANAGER_V1_BACKDROP_NONE && has_buffer) {
+	bool want_backdrop = (win->effects_backdrop != WEX_WINDOW_MANAGER_V1_BACKDROP_NONE && has_buffer);
+	bool want_shadow = ((win->effects_flags &
+		(WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW | WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_CLASS_SHADOW))
+		&& has_buffer);
+	bool key_matches = win->effects_valid && memcmp(&key, &win->effects_key, sizeof(key)) == 0;
+	bool need_backdrop = !key_matches || ((win->backdrop_tree != NULL) != want_backdrop);
+	bool need_shadow = !key_matches || ((win->shadow_tree != NULL) != want_shadow);
+
+	if (!need_backdrop && !need_shadow) {
+		return;
+	}
+
+	/* 2. Backdrop */
+	if (need_backdrop) {
+		scene_tree_destroy_and_null(&win->backdrop_tree);
+
 #if HAVE_SCENEFX
-		if (blur_enabled && win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
-			/* Mica rects use the optimized blur: SceneFX draws the cached blur
-			 * of everything below this node, so it sits on top of desktop_tree
-			 * (wallpaper and desktop windows) and under every other view.
-			 * ponytail: refreshed when a Mica window updates, not on every
-			 * desktop-layer commit. */
-			struct wlr_box layout;
-			wlr_output_layout_get_box(server->output_layout, NULL, &layout);
-			if (!server->mica_blur) {
-				server->mica_blur = wlr_scene_optimized_blur_create(server->desktop_tree,
-					layout.width, layout.height);
-			} else {
-				wlr_scene_optimized_blur_set_size(server->mica_blur, layout.width, layout.height);
-			}
-			if (server->mica_blur) {
-				wlr_scene_node_set_position(&server->mica_blur->node, layout.x, layout.y);
-				wlr_scene_node_raise_to_top(&server->mica_blur->node);
-			}
+		if (blur_enabled && server->scene) {
+			/* SceneFX stores one blur_data in the scene, not in each blur node.
+			 * Keep the shared parameters at the Acrylic quality level; changing
+			 * this per window would make the last committing window affect every
+			 * other window. Mica is separated below by sampling from desktop_tree. */
+			/* The blur is the backdrop blurred and nothing else, as the X11 composer draws it: SceneFX's own post effects
+			 * (brightness 0.85, saturation 1.25, noise 0.03 before) dimmed every blurred surface, a Glass window over a white
+			 * wall read 215, not 255 (B151), and the material blend is fitted to the plain blurred backdrop. With every
+			 * effect neutral SceneFX skips its effects pass. */
+			wlr_scene_set_blur_data(server->scene, (struct blur_data) {
+				.num_passes = 4,
+				.radius = 12,
+				.noise = 0.0f,
+				.brightness = 1.0f,
+				.contrast = 1.0f,
+				.saturation = 1.0f,
+			});
 		}
 #endif
-		win->backdrop_tree = wlr_scene_tree_create(win->view->scene_tree);
-		if (win->backdrop_tree) {
-			wlr_scene_node_set_position(&win->backdrop_tree->node, -geometry.x, -geometry.y);
 
-			float bcolor[4];
-			compute_backdrop_color(win->effects_backdrop, win->effects_flags,
-				win->effects_tint, bcolor);
+		if (want_backdrop) {
+#if HAVE_SCENEFX
+			if (blur_enabled && win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
+				/* Mica rects use the optimized blur: SceneFX draws the cached blur
+				 * of everything below this node, so it sits on top of desktop_tree
+				 * (wallpaper and desktop windows) and under every other view.
+				 * ponytail: refreshed when a Mica window updates, not on every
+				 * desktop-layer commit. */
+				struct wlr_box layout;
+				wlr_output_layout_get_box(server->output_layout, NULL, &layout);
+				if (!server->mica_blur) {
+					server->mica_blur = wlr_scene_optimized_blur_create(server->desktop_tree,
+						layout.width, layout.height);
+				} else {
+					wlr_scene_optimized_blur_set_size(server->mica_blur, layout.width, layout.height);
+				}
+				if (server->mica_blur) {
+					wlr_scene_node_set_position(&server->mica_blur->node, layout.x, layout.y);
+					wlr_scene_node_raise_to_top(&server->mica_blur->node);
+				}
+			}
+#endif
+			win->backdrop_tree = wlr_scene_tree_create(win->view->scene_tree);
+			if (win->backdrop_tree) {
+				wlr_scene_node_set_position(&win->backdrop_tree->node, -geometry.x, -geometry.y);
 
-			if (win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_REGION) {
-				int bx = win->effects_left;
-				int by = win->effects_top;
-				int bw = win->effects_right - win->effects_left;
-				int bh = win->effects_bottom - win->effects_top;
-				if (bw > 0 && bh > 0) {
+				float bcolor[4];
+				compute_backdrop_color(win->effects_backdrop, win->effects_flags,
+					win->effects_tint, bcolor);
+
+				if (win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_REGION) {
+					int bx = win->effects_left;
+					int by = win->effects_top;
+					int bw = win->effects_right - win->effects_left;
+					int bh = win->effects_bottom - win->effects_top;
+					if (bw > 0 && bh > 0) {
+						struct wlr_scene_rect *rect = wlr_scene_rect_create(
+							win->backdrop_tree, bw, bh, bcolor);
+						if (rect) {
+							wlr_scene_node_set_position(&rect->node, bx, by);
+#if HAVE_SCENEFX
+							if (blur_enabled) {
+								wlr_scene_rect_set_backdrop_blur(rect, true);
+								if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
+									wlr_scene_rect_set_backdrop_blur_optimized(rect, true);
+								}
+								apply_backdrop_material(win, rect);
+							}
+#endif
+						}
+					}
+#if HAVE_SCENEFX
+				} else if (scenefx_active && win->corner_radius > 0) {
 					struct wlr_scene_rect *rect = wlr_scene_rect_create(
-						win->backdrop_tree, bw, bh, bcolor);
+						win->backdrop_tree, width, height, bcolor);
 					if (rect) {
-						wlr_scene_node_set_position(&rect->node, bx, by);
+						wlr_scene_node_set_position(&rect->node, 0, 0);
+						wlr_scene_rect_set_corner_radius(rect, win->corner_radius, CORNER_LOCATION_ALL);
+						if (blur_enabled) {
+							wlr_scene_rect_set_backdrop_blur(rect, true);
+							if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
+								wlr_scene_rect_set_backdrop_blur_optimized(rect, true);
+							}
+							apply_backdrop_material(win, rect);
+						}
+					}
+#endif
+				} else if (win->corner_radius > 0 && count > 0) {
+					for (size_t i = 0; i < count; i++) {
+						struct wlr_scene_rect *rect = wlr_scene_rect_create(
+							win->backdrop_tree, slices[i].width, slices[i].height, bcolor);
+						if (rect) {
+							wlr_scene_node_set_position(&rect->node, slices[i].x, slices[i].y);
+						}
+					}
+				} else {
+					struct wlr_scene_rect *rect = wlr_scene_rect_create(
+						win->backdrop_tree, width, height, bcolor);
+					if (rect) {
+						wlr_scene_node_set_position(&rect->node, 0, 0);
 #if HAVE_SCENEFX
 						if (blur_enabled) {
 							wlr_scene_rect_set_backdrop_blur(rect, true);
@@ -1608,124 +1704,95 @@ wex_window_update_effects(struct wex_window *win)
 #endif
 					}
 				}
-#if HAVE_SCENEFX
-			} else if (scenefx_active && win->corner_radius > 0) {
-				struct wlr_scene_rect *rect = wlr_scene_rect_create(
-					win->backdrop_tree, width, height, bcolor);
-				if (rect) {
-					wlr_scene_node_set_position(&rect->node, 0, 0);
-					wlr_scene_rect_set_corner_radius(rect, win->corner_radius, CORNER_LOCATION_ALL);
-					if (blur_enabled) {
-						wlr_scene_rect_set_backdrop_blur(rect, true);
-						if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
-							wlr_scene_rect_set_backdrop_blur_optimized(rect, true);
-						}
-						apply_backdrop_material(win, rect);
-					}
-				}
-#endif
-			} else if (win->corner_radius > 0 && count > 0) {
-				for (size_t i = 0; i < count; i++) {
-					struct wlr_scene_rect *rect = wlr_scene_rect_create(
-						win->backdrop_tree, slices[i].width, slices[i].height, bcolor);
-					if (rect) {
-						wlr_scene_node_set_position(&rect->node, slices[i].x, slices[i].y);
-					}
-				}
-			} else {
-				struct wlr_scene_rect *rect = wlr_scene_rect_create(
-					win->backdrop_tree, width, height, bcolor);
-				if (rect) {
-					wlr_scene_node_set_position(&rect->node, 0, 0);
-#if HAVE_SCENEFX
-					if (blur_enabled) {
-						wlr_scene_rect_set_backdrop_blur(rect, true);
-						if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
-							wlr_scene_rect_set_backdrop_blur_optimized(rect, true);
-						}
-						apply_backdrop_material(win, rect);
-					}
-#endif
-				}
 			}
 		}
 	}
 
 	/* 3. Shadow */
-	scene_tree_destroy_and_null(&win->shadow_tree);
+	if (need_shadow) {
+		scene_tree_destroy_and_null(&win->shadow_tree);
 
-	if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW) && has_buffer) {
-		win->shadow_tree = wlr_scene_tree_create(win->view->scene_tree);
-		if (win->shadow_tree) {
-			wlr_scene_node_set_position(&win->shadow_tree->node, -geometry.x, -geometry.y);
-
-#if HAVE_SCENEFX
-			if (scenefx_active) {
-				float blur_sigma;
-				float shadow_color[4] = { 0.f, 0.f, 0.f, 0.f };
-				if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_BLUR) {
-					/* Aero: ~8-10 px blur */
-					blur_sigma = 8.0f;
-					shadow_color[3] = 0.35f;
-				} else {
-					/* Windows 10/11: soft ~20-30 px blur shadow with low opacity */
-					blur_sigma = 24.0f;
-					shadow_color[3] = 0.22f;
-				}
-				int pad = (int)blur_sigma;
-				int sw = width + 2 * pad;
-				int sh = height + 2 * pad;
-				struct wlr_scene_shadow *shadow = wlr_scene_shadow_create(
-					win->shadow_tree, sw, sh, win->corner_radius, blur_sigma, shadow_color);
-				if (shadow) {
-					wlr_scene_node_set_position(&shadow->node, -pad, -pad + 2);
-					struct clipped_region clip = {
-						.area = (struct wlr_box){ pad, pad - 2, width, height },
-						.corner_radius = win->corner_radius,
-						.corners = win->corner_radius > 0 ? CORNER_LOCATION_ALL : CORNER_LOCATION_NONE,
-					};
-					wlr_scene_shadow_set_clipped_region(shadow, clip);
-				}
-			} else
-#endif
-			{
-				static const int shadow_spreads[6] = { 2, 4, 6, 8, 10, 12 };
-				float shadow_color[4] = { 0.f, 0.f, 0.f, 0.025f };
-
-				for (int i = 0; i < 6; i++) {
-					int s = shadow_spreads[i];
-					shadow_layer_outside(win->shadow_tree, shadow_color, -s, -s + 2,
-						width + 2 * s, height + 2 * s, width, height);
-				}
-			}
-		}
-	}
-
-	/* 3b. The shadow of a CS_DROPSHADOW class, drawn as the X11 compositor draws it (wexhost compose.c, paint_shadow):
-	 * six nested translucent black rectangles, from the window's own corner, 8 px wider and taller than the window,
-	 * the outermost faintest. Only the strip right of and below the window shows (the window covers the rest). */
-	if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_CLASS_SHADOW) && has_buffer) {
-		if (!win->shadow_tree) {
+		if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW) && has_buffer) {
 			win->shadow_tree = wlr_scene_tree_create(win->view->scene_tree);
 			if (win->shadow_tree) {
 				wlr_scene_node_set_position(&win->shadow_tree->node, -geometry.x, -geometry.y);
+
+#if HAVE_SCENEFX
+				if (scenefx_active) {
+					float blur_sigma;
+					float shadow_color[4] = { 0.f, 0.f, 0.f, 0.f };
+					if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_BLUR) {
+						/* Aero: ~8-10 px blur */
+						blur_sigma = 8.0f;
+						shadow_color[3] = 0.35f;
+					} else {
+						/* Windows 10/11: soft ~20-30 px blur shadow with low opacity */
+						blur_sigma = 24.0f;
+						shadow_color[3] = 0.22f;
+					}
+					int pad = (int)blur_sigma;
+					int sw = width + 2 * pad;
+					int sh = height + 2 * pad;
+					struct wlr_scene_shadow *shadow = wlr_scene_shadow_create(
+						win->shadow_tree, sw, sh, win->corner_radius, blur_sigma, shadow_color);
+					if (shadow) {
+						wlr_scene_node_set_position(&shadow->node, -pad, -pad + 2);
+						struct clipped_region clip = {
+							.area = (struct wlr_box){ pad, pad - 2, width, height },
+							.corner_radius = win->corner_radius,
+							.corners = win->corner_radius > 0 ? CORNER_LOCATION_ALL : CORNER_LOCATION_NONE,
+						};
+						wlr_scene_shadow_set_clipped_region(shadow, clip);
+					}
+				} else
+#endif
+				{
+					static const int shadow_spreads[6] = { 2, 4, 6, 8, 10, 12 };
+					float shadow_color[4] = { 0.f, 0.f, 0.f, 0.025f };
+
+					for (int i = 0; i < 6; i++) {
+						int s = shadow_spreads[i];
+						shadow_layer_outside(win->shadow_tree, shadow_color, -s, -s + 2,
+							width + 2 * s, height + 2 * s, width, height);
+					}
+				}
 			}
 		}
-		for (int i = 0; win->shadow_tree && i < 6; i++) {
-			int sw = width + 8 - 2 * i;
-			int sh = height + 8 - 2 * i;
-			if (sw <= 0 || sh <= 0) {
-				break;
+
+		/* 3b. The shadow of a CS_DROPSHADOW class, drawn as the X11 compositor draws it (wexhost compose.c, paint_shadow):
+		 * six nested translucent black rectangles, from the window's own corner, 8 px wider and taller than the window,
+		 * the outermost faintest. Only the strip right of and below the window shows (the window covers the rest). */
+		if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_CLASS_SHADOW) && has_buffer) {
+			if (!win->shadow_tree) {
+				win->shadow_tree = wlr_scene_tree_create(win->view->scene_tree);
+				if (win->shadow_tree) {
+					wlr_scene_node_set_position(&win->shadow_tree->node, -geometry.x, -geometry.y);
+				}
 			}
-			/* the X11 layers' alpha, (600 + 650 i) / 65535 each, composed over each other */
-			float layer_color[4] = { 0.f, 0.f, 0.f, (600 + 650 * i) / 65535.f };
-			shadow_layer_outside(win->shadow_tree, layer_color, i, i, sw, sh, width, height);
+			for (int i = 0; win->shadow_tree && i < 6; i++) {
+				int sw = width + 8 - 2 * i;
+				int sh = height + 8 - 2 * i;
+				if (sw <= 0 || sh <= 0) {
+					break;
+				}
+				/* the X11 layers' alpha, (600 + 650 i) / 65535 each, composed over each other */
+				float layer_color[4] = { 0.f, 0.f, 0.f, (600 + 650 * i) / 65535.f };
+				shadow_layer_outside(win->shadow_tree, layer_color, i, i, sw, sh, width, height);
+			}
 		}
 	}
 
 	window_restack_decorations(win);
 
 	mica_blur_release_if_unused(win->manager);
+#if HAVE_SCENEFX
+	if (blur_enabled && win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA && has_buffer) {
+		key.has_mica_blur = (server->mica_blur != NULL);
+	}
+#endif
+	memcpy(&win->effects_key, &key, sizeof(key));
+	win->effects_valid = ((!want_backdrop || win->backdrop_tree != NULL) &&
+		(!want_shadow || win->shadow_tree != NULL));
 	if (win->view->output) {
 		wlr_output_schedule_frame(win->view->output->wlr_output);
 	}
@@ -1769,6 +1836,7 @@ handle_wex_window_set_corner_radius(struct wl_client *client,
 	if (win->view) {
 		win->view->wex_corner_radius = radius;
 	}
+	win->effects_valid = false;
 	wex_window_update_effects(win);
 }
 
@@ -1822,6 +1890,7 @@ handle_manager_set_effects(struct wl_client *client,
 		win->view->wex_corner_radius = corner_radius;
 	}
 
+	win->effects_valid = false;
 	wex_window_update_effects(win);
 }
 
@@ -1848,6 +1917,7 @@ handle_manager_set_material(struct wl_client *client,
 	if (lum_opacity > 255) lum_opacity = 255;
 	if (tint_alpha > 255) tint_alpha = 255;
 	win->effects_blend = 0x80000000u | lum_y | lum_opacity << 8 | tint_alpha << 16;
+	win->effects_valid = false;
 	wex_window_update_effects(win);
 }
 
@@ -2560,6 +2630,9 @@ void
 wex_window_manager_on_view_map(struct view *view)
 {
 	if (!view || !view->server || !view->server->wex_window_manager) return;
+	if (view->wex_window) {
+		view->wex_window->effects_valid = false;
+	}
 	struct wex_window_manager *manager = view->server->wex_window_manager;
 	if (manager->peek_active) {
 		manager_apply_peek_to_view(manager, view);
