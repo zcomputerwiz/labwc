@@ -66,6 +66,7 @@ struct wex_scene {
 	int frame_width, frame_height;   /* the last frame size that matched the client box (apply_ring) */
 	enum view_axis laid_out_maximized;   /* the frame's maximized state when `client` was set */
 	uint64_t keep_since;   /* msec of the first native commit that found the frame's state changed since `client` (0: none) */
+	struct wl_event_source *keep_timer;   /* safety cap timer for the kept group: fires 2 s after the first such commit (NULL: none) */
 	struct resize_transaction *resize;
 };
 
@@ -287,6 +288,26 @@ focus_changed(struct wl_listener *listener, void *data)
 }
 
 static void
+keep_clear(struct wex_scene *scene)
+{
+	scene->keep_since = 0;
+	if (scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 0);
+}
+
+static int
+keep_timer_fired(void *data)
+{
+	struct wex_scene *scene = data;
+	if (scene->keep_since && scene->frame->view->maximized != scene->laid_out_maximized) {
+		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
+			"followed; dropping the group (safety cap)");
+		keep_clear(scene);
+		wex_window_drop_scene(scene->frame);
+	}
+	return 0;
+}
+
+static void
 native_committed(struct wl_listener *listener, void *data)
 {
 	struct wex_scene *scene = wl_container_of(listener, scene, native_commit);
@@ -311,7 +332,13 @@ native_committed(struct wl_listener *listener, void *data)
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		uint64_t msec = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-		if (!scene->keep_since) scene->keep_since = msec;
+		if (!scene->keep_since) {
+			scene->keep_since = msec;
+			if (!scene->keep_timer)
+				scene->keep_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+					scene->frame->manager->server->wl_display), keep_timer_fired, scene);
+			if (scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 2000);
+		}
 		if (msec - scene->keep_since < 2000) {
 			return;
 		}
@@ -319,8 +346,9 @@ native_committed(struct wl_listener *listener, void *data)
 		 * cap that fires means that event was missed: log it, so it shows up as a bug and not as normal operation. */
 		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
 			"followed; dropping the group (safety cap)");
+		keep_clear(scene);
 	} else {
-		scene->keep_since = 0;
+		keep_clear(scene);
 	}
 	/* An output scale change in progress: the native client commits at the new scale with a size of its own before
 	 * Wine's layout request for that scale arrives (the shell converts the frame first). Keep the group; the request
@@ -377,7 +405,7 @@ wex_scene_create(struct wex_window *frame, struct view *native, const struct wlr
 	scene->native = native;
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
-	scene->keep_since = 0;
+	keep_clear(scene);
 	scene->scale = view->output ? view->output->wlr_output->scale : 1;
 	scene->restore_decor = view_get_ssd_mode(native);
 	watch_buffer(&scene->root, root);
@@ -470,6 +498,7 @@ wex_scene_destroy(struct wex_scene *scene)
 	view_set_ssd_mode(native, native->ssd_preference == LAB_SSD_PREF_CLIENT ? LAB_SSD_MODE_NONE : scene->restore_decor);
 	/* The proxy is obsolete until a new prepared group is committed. */
 	if (scene->frame->view) wlr_scene_node_set_enabled(&scene->frame->view->scene_tree->node, false);
+	if (scene->keep_timer) wl_event_source_remove(scene->keep_timer);
 	free(scene);
 }
 
@@ -878,7 +907,7 @@ reconfigure_commit(struct wex_scene *scene)
 			scene->native->current.height != client->height) return;
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
-	scene->keep_since = 0;
+	keep_clear(scene);
 	scene->scale = scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
 	resize_finish(scene, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE);
 	apply_ring(scene);
@@ -1020,7 +1049,7 @@ wex_scene_commit_resize(struct wex_window *frame, uint32_t serial, const struct 
 	uint32_t stage = resize->rollback ? WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED : WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE;
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
-	scene->keep_since = 0;
+	keep_clear(scene);
 	/* Nothing is presented between these node updates: both surface commits
 	 * were processed, then the old retained roots are released in this dispatch. */
 	resize_finish(scene, stage);
