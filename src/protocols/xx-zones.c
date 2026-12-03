@@ -140,6 +140,11 @@ handle_zone_manager_get_zone(struct wl_client *client,
 	if (!output) {
 		struct wl_resource *res = wl_resource_create(client,
 			&xx_zone_v1_interface, version, id);
+		if (!res) {
+			wl_client_post_no_memory(client);
+			return;
+		}
+		wl_resource_set_implementation(res, &zone_impl, NULL, zone_resource_destroy);
 		xx_zone_v1_send_size(res, -1, -1);
 		xx_zone_v1_send_handle(res, "");
 		xx_zone_v1_send_done(res);
@@ -155,6 +160,11 @@ handle_zone_manager_get_zone(struct wl_client *client,
 	zr->zone = zone;
 	zr->resource = wl_resource_create(client,
 		&xx_zone_v1_interface, version, id);
+	if (!zr->resource) {
+		free(zr);
+		wl_client_post_no_memory(client);
+		return;
+	}
 	wl_resource_set_implementation(zr->resource, &zone_impl, zr, zone_resource_destroy);
 	wl_list_insert(zone->resources.prev, &zr->link);
 
@@ -184,6 +194,10 @@ handle_zone_manager_get_zone_from_handle(struct wl_client *client,
 	if (!zone) {
 		struct wl_resource *res = wl_resource_create(client,
 			&xx_zone_v1_interface, version, id);
+		if (!res) {
+			wl_client_post_no_memory(client);
+			return;
+		}
 		wl_resource_set_implementation(res, &zone_impl, NULL, zone_resource_destroy);
 		xx_zone_v1_send_size(res, -1, -1);
 		xx_zone_v1_send_handle(res, "");
@@ -195,6 +209,11 @@ handle_zone_manager_get_zone_from_handle(struct wl_client *client,
 	zr->zone = zone;
 	zr->resource = wl_resource_create(client,
 		&xx_zone_v1_interface, version, id);
+	if (!zr->resource) {
+		free(zr);
+		wl_client_post_no_memory(client);
+		return;
+	}
 	wl_resource_set_implementation(zr->resource, &zone_impl, zr, zone_resource_destroy);
 	wl_list_insert(zone->resources.prev, &zr->link);
 
@@ -237,10 +256,15 @@ handle_zone_manager_get_zone_item(struct wl_client *client,
 	struct lab_zone_item *item = znew(*item);
 	item->manager = manager;
 	item->view = view;
-	view->zone_item = item;
 
 	item->resource = wl_resource_create(client,
 		&xx_zone_item_v1_interface, version, id);
+	if (!item->resource) {
+		free(item);
+		wl_client_post_no_memory(client);
+		return;
+	}
+	view->zone_item = item;
 	wl_resource_set_implementation(item->resource, &zone_item_impl, item, zone_item_resource_destroy);
 	wl_list_insert(manager->items.prev, &item->link);
 }
