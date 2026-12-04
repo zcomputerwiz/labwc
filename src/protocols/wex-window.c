@@ -653,6 +653,8 @@ struct wex_surface_effects_buffer {
 	struct wl_list link;
 	struct wlr_addon addon;
 	struct wlr_scene_buffer *buf;
+	/* A thumbnail mirror: corner clip only, it always filters linearly. */
+	bool mirror;
 };
 
 static void surface_effects_addon_destroy(struct wlr_addon *addon);
@@ -703,12 +705,14 @@ find_surface_effects(struct wlr_surface *surface)
 
 static void
 apply_surface_effects_to_buffer(struct wex_surface_effects *fx,
-		struct wlr_scene_buffer *buf)
+		struct wlr_scene_buffer *buf, bool mirror)
 {
 	if (!fx || !buf) {
 		return;
 	}
-	wlr_scene_buffer_set_filter_mode(buf, fx->current.filter_mode);
+	if (!mirror) {
+		wlr_scene_buffer_set_filter_mode(buf, fx->current.filter_mode);
+	}
 #if HAVE_SCENEFX
 	struct server *server = fx->manager ? fx->manager->server : NULL;
 	if (server && server->fx_renderer) {
@@ -739,20 +743,28 @@ static const struct wlr_addon_interface surface_effects_buffer_addon_impl = {
 	.destroy = surface_effects_buffer_addon_destroy,
 };
 
-/* Remember buf as one of fx's scene buffers and apply the effects to it. */
+/* Remember buf as one of fx's scene buffers and apply the effects to it.
+ * mirror only counts when buf is new: a tracked buffer keeps its kind. */
 static void
-surface_effects_add_buffer(struct wex_surface_effects *fx, struct wlr_scene_buffer *buf)
+surface_effects_add_buffer(struct wex_surface_effects *fx, struct wlr_scene_buffer *buf,
+		bool mirror)
 {
-	if (!wlr_addon_find(&buf->node.addons, fx, &surface_effects_buffer_addon_impl)) {
+	struct wlr_addon *addon = wlr_addon_find(&buf->node.addons, fx,
+		&surface_effects_buffer_addon_impl);
+	if (addon) {
+		struct wex_surface_effects_buffer *ref = wl_container_of(addon, ref, addon);
+		mirror = ref->mirror;
+	} else {
 		struct wex_surface_effects_buffer *ref = calloc(1, sizeof(*ref));
 		if (ref) {
 			ref->buf = buf;
+			ref->mirror = mirror;
 			wlr_addon_init(&ref->addon, &buf->node.addons, fx,
 				&surface_effects_buffer_addon_impl);
 			wl_list_insert(&fx->buffers, &ref->link);
 		}
 	}
-	apply_surface_effects_to_buffer(fx, buf);
+	apply_surface_effects_to_buffer(fx, buf, mirror);
 }
 
 static void
@@ -766,7 +778,7 @@ apply_surface_effects_for_surface_in_tree(struct wlr_scene_node *node,
 		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
 		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
 		if (scene_surface && scene_surface->surface == fx->surface) {
-			surface_effects_add_buffer(fx, buf);
+			surface_effects_add_buffer(fx, buf, false);
 		}
 		return;
 	}
@@ -790,7 +802,7 @@ apply_all_surface_effects_in_tree(struct wlr_scene_node *node)
 		if (scene_surface && scene_surface->surface) {
 			struct wex_surface_effects *fx = find_surface_effects(scene_surface->surface);
 			if (fx) {
-				surface_effects_add_buffer(fx, buf);
+				surface_effects_add_buffer(fx, buf, false);
 			}
 		}
 		return;
@@ -822,7 +834,7 @@ surface_effects_apply(struct wex_surface_effects *fx)
 	if (!wl_list_empty(&fx->buffers)) {
 		struct wex_surface_effects_buffer *ref;
 		wl_list_for_each(ref, &fx->buffers, link) {
-			apply_surface_effects_to_buffer(fx, ref->buf);
+			apply_surface_effects_to_buffer(fx, ref->buf, ref->mirror);
 		}
 		return;
 	}
@@ -2567,7 +2579,10 @@ thumbnail_mirror_get(struct wex_thumbnail_entry *entry, struct wlr_surface *surf
 	}
 	if (scene_surface->buffer) {
 		/* A mirror keeps the surface's corner clip; thumbnails always filter linearly. */
-		apply_all_surface_effects_in_tree(&scene_surface->buffer->node);
+		struct wex_surface_effects *fx = find_surface_effects(surface);
+		if (fx) {
+			surface_effects_add_buffer(fx, scene_surface->buffer, true);
+		}
 		wlr_scene_buffer_set_filter_mode(scene_surface->buffer,
 			WLR_SCALE_FILTER_BILINEAR);
 	}
