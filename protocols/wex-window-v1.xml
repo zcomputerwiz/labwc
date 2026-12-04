@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="16">
+  <interface name="wex_window_manager_v1" version="17">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -253,7 +253,21 @@
     </request>
   </interface>
 
-  <interface name="wex_render_surface_v1" version="1">
+  <interface name="wex_render_surface_v1" version="2">
+    <enum name="corner" bitfield="true" since="2">
+      <description summary="corners to round, matching SceneFX enum corner_location"/>
+      <entry name="none" value="0"/>
+      <entry name="top_left" value="1"/>
+      <entry name="top_right" value="2"/>
+      <entry name="bottom_right" value="4"/>
+      <entry name="bottom_left" value="8"/>
+      <entry name="all" value="15"/>
+    </enum>
+    <enum name="filter" since="2">
+      <description summary="scaling filter mode for the surface buffer"/>
+      <entry name="linear" value="0" summary="bilinear filtering (default)"/>
+      <entry name="nearest" value="1" summary="nearest-neighbour filtering"/>
+    </enum>
     <request name="destroy" type="destructor"/>
     <request name="set_parent">
       <description summary="attach or detach within a privileged frame">
@@ -265,6 +279,26 @@
       <arg name="handle" type="string"/>
       <arg name="x" type="int"/><arg name="y" type="int"/>
       <arg name="width" type="int"/><arg name="height" type="int"/>
+    </request>
+    <request name="set_corner_radius" since="2">
+      <description summary="set rounded corner clipping for the surface">
+        Double-buffered state applied on the surface's next wl_surface.commit.
+        radius is in surface-local logical units; 0 removes corner clipping.
+        corners is a bit mask of corners to round (corner enum); 0 also
+        removes corner clipping. Only managers bound at version 17 or later
+        create version 2 render surfaces. Compositors without rounded-buffer
+        support (e.g. pixman builds) accept the request and ignore it.
+      </description>
+      <arg name="radius" type="uint"/>
+      <arg name="corners" type="uint" enum="corner"/>
+    </request>
+    <request name="set_filter" since="2">
+      <description summary="set scaling filter mode for the surface">
+        Double-buffered state applied on the surface's next wl_surface.commit.
+        mode selects linear (0) or nearest-neighbour (1) filtering when the
+        surface buffer is scaled.
+      </description>
+      <arg name="mode" type="uint" enum="filter"/>
     </request>
   </interface>
 

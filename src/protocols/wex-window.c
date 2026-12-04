@@ -32,6 +32,7 @@ static const struct wex_window_manager_v1_interface wex_manager_impl;
 static const struct wex_window_v1_interface wex_window_impl;
 static void handle_manager_get_render_surface(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
 static void drop_render_children(struct wex_window *);
+static struct wlr_scene_buffer *find_surface_buffer(struct wlr_scene_node *, struct wlr_surface *);
 static void handle_window_surface_commit(struct wl_listener *, void *);
 static void drop_corner_pieces(struct wex_window *);
 static void drop_effects(struct wex_window *);
@@ -592,8 +593,20 @@ struct wex_render_surface {
 	struct wlr_surface *surface;
 	struct wex_window *parent;
 	struct wlr_scene_tree *tree;
-	struct wl_listener surface_destroy, tree_destroy, parent_commit;
+	struct wl_listener surface_destroy, surface_commit, tree_destroy, parent_commit;
 	int x, y, width, height;
+
+	/* Double-buffered v2 state: stored pending by requests, applied on surface commit */
+	uint32_t pending_corner_radius;
+	uint32_t pending_corners;
+	enum wlr_scale_filter_mode pending_filter_mode;
+	bool pending_corner_dirty;
+	bool pending_filter_dirty;
+
+	uint32_t corner_radius;
+	uint32_t corners;
+	enum wlr_scale_filter_mode filter_mode;
+	bool corner_radius_set;
 };
 
 static void render_detach(struct wex_render_surface *render)
@@ -637,6 +650,44 @@ static void render_parent_commit(struct wl_listener *listener, void *data)
 	render_update_clip(render);
 }
 
+static void render_apply_buffer_state(struct wex_render_surface *render)
+{
+	if (!render || !render->tree || !render->surface) {
+		return;
+	}
+	struct wlr_scene_buffer *buf = find_surface_buffer(&render->tree->node, render->surface);
+	if (!buf) {
+		return;
+	}
+	wlr_scene_buffer_set_filter_mode(buf, render->filter_mode);
+#if HAVE_SCENEFX
+	struct server *server = render->manager ? render->manager->server : NULL;
+	if (server && server->fx_renderer) {
+		int r = (render->corner_radius > 0 && render->corners != 0)
+			? (int)render->corner_radius : 0;
+		enum corner_location corners = r > 0
+			? (enum corner_location)render->corners : CORNER_LOCATION_NONE;
+		wlr_scene_buffer_set_corner_radius(buf, r, corners);
+	}
+#endif
+}
+
+static void render_surface_commit(struct wl_listener *listener, void *data)
+{
+	struct wex_render_surface *render = wl_container_of(listener, render, surface_commit);
+	if (render->pending_corner_dirty) {
+		render->corner_radius = render->pending_corner_radius;
+		render->corners = render->pending_corners;
+		render->corner_radius_set = true;
+		render->pending_corner_dirty = false;
+	}
+	if (render->pending_filter_dirty) {
+		render->filter_mode = render->pending_filter_mode;
+		render->pending_filter_dirty = false;
+	}
+	render_apply_buffer_state(render);
+}
+
 static void render_role_commit(struct wlr_surface *surface)
 {
 	struct wex_render_surface *render = surface->role_resource ? wl_resource_get_user_data(surface->role_resource) : NULL;
@@ -656,7 +707,10 @@ static void render_destroy_resource(struct wl_resource *resource)
 	struct wex_render_surface *render = wl_resource_get_user_data(resource);
 	if (!render) return;
 	render_detach(render);
-	if (render->surface) wl_list_remove(&render->surface_destroy.link);
+	if (render->surface) {
+		wl_list_remove(&render->surface_destroy.link);
+		wl_list_remove(&render->surface_commit.link);
+	}
 	wl_list_remove(&render->link);
 	free(render);
 }
@@ -665,6 +719,7 @@ static void render_surface_destroy(struct wl_listener *listener, void *data)
 {
 	struct wex_render_surface *render = wl_container_of(listener, render, surface_destroy);
 	wl_list_remove(&render->surface_destroy.link);
+	wl_list_remove(&render->surface_commit.link);
 	render->surface = NULL;
 	wl_resource_destroy(render->resource);
 }
@@ -691,6 +746,9 @@ static void render_set_parent(struct wl_client *client, struct wl_resource *reso
 		render_detach(render);
 		render->tree = wlr_scene_subsurface_tree_create(parent->view->content_tree, render->surface);
 		if (!render->tree) { wl_resource_post_no_memory(resource); return; }
+		/* Keep our commit listener after wlr_scene_surface's commit handler. */
+		wl_list_remove(&render->surface_commit.link);
+		wl_signal_add(&render->surface->events.commit, &render->surface_commit);
 		render->tree_destroy.notify = render_tree_destroy;
 		wl_signal_add(&render->tree->node.events.destroy, &render->tree_destroy);
 		render->parent = parent;
@@ -701,11 +759,64 @@ static void render_set_parent(struct wl_client *client, struct wl_resource *reso
 	wlr_scene_node_set_position(&render->tree->node, x, y);
 	render_update_clip(render);
 	render_role_commit(render->surface);
+	render_apply_buffer_state(render);
+}
+
+static void render_set_corner_radius(struct wl_client *client, struct wl_resource *resource,
+		uint32_t radius, uint32_t corners)
+{
+	struct wex_render_surface *render = wl_resource_get_user_data(resource);
+	if (!render) {
+		return;
+	}
+	if (!wex_client_is_privileged(client, render->manager->server)) {
+		wl_resource_post_error(resource, 0, "permission denied");
+		return;
+	}
+	if (radius > 16384) {
+		radius = 16384;
+	}
+	corners &= WEX_RENDER_SURFACE_V1_CORNER_ALL;
+	if (radius == 0 || corners == 0) {
+		radius = 0;
+		corners = 0;
+	}
+	render->pending_corner_radius = radius;
+	render->pending_corners = corners;
+	render->pending_corner_dirty = true;
+}
+
+static void render_set_filter(struct wl_client *client, struct wl_resource *resource,
+		uint32_t mode)
+{
+	struct wex_render_surface *render = wl_resource_get_user_data(resource);
+	if (!render) {
+		return;
+	}
+	if (!wex_client_is_privileged(client, render->manager->server)) {
+		wl_resource_post_error(resource, 0, "permission denied");
+		return;
+	}
+	enum wlr_scale_filter_mode filter_mode;
+	switch (mode) {
+	case WEX_RENDER_SURFACE_V1_FILTER_LINEAR:
+		filter_mode = WLR_SCALE_FILTER_BILINEAR;
+		break;
+	case WEX_RENDER_SURFACE_V1_FILTER_NEAREST:
+		filter_mode = WLR_SCALE_FILTER_NEAREST;
+		break;
+	default:
+		return;
+	}
+	render->pending_filter_mode = filter_mode;
+	render->pending_filter_dirty = true;
 }
 
 static const struct wex_render_surface_v1_interface render_impl = {
 	.destroy = render_destroy,
 	.set_parent = render_set_parent,
+	.set_corner_radius = render_set_corner_radius,
+	.set_filter = render_set_filter,
 };
 
 static void handle_manager_get_render_surface(struct wl_client *client, struct wl_resource *resource,
@@ -723,13 +834,16 @@ static void handle_manager_get_render_surface(struct wl_client *client, struct w
 	}
 	struct wex_render_surface *render = calloc(1, sizeof(*render));
 	if (!render) { wl_client_post_no_memory(client); return; }
-	render->resource = wl_resource_create(client, &wex_render_surface_v1_interface, 1, id);
+	uint32_t version = wl_resource_get_version(resource) >= 17 ? 2 : 1;
+	render->resource = wl_resource_create(client, &wex_render_surface_v1_interface, version, id);
 	if (!render->resource) { free(render); wl_client_post_no_memory(client); return; }
 	render->manager = manager; render->surface = surface;
 	wl_resource_set_implementation(render->resource, &render_impl, render, render_destroy_resource);
 	wlr_surface_set_role_object(surface, render->resource);
 	render->surface_destroy.notify = render_surface_destroy;
 	wl_signal_add(&surface->events.destroy, &render->surface_destroy);
+	render->surface_commit.notify = render_surface_commit;
+	wl_signal_add(&surface->events.commit, &render->surface_commit);
 	wl_list_insert(manager->render_surfaces.prev, &render->link);
 }
 
@@ -1043,6 +1157,15 @@ apply_scenefx_corner_radius_tree(struct wlr_scene_node *node, int radius, int wi
 	if (!node) return;
 	if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
+		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
+		if (scene_surface && scene_surface->surface &&
+		    scene_surface->surface->role == &render_role) {
+			struct wex_render_surface *render = scene_surface->surface->role_resource ?
+				wl_resource_get_user_data(scene_surface->surface->role_resource) : NULL;
+			if (render && render->corner_radius_set) {
+				return;
+			}
+		}
 		int bw = buf->dst_width > 0 ? buf->dst_width : buf->buffer_width;
 		int bh = buf->dst_height > 0 ? buf->dst_height : buf->buffer_height;
 		if (node->x == 0 && node->y == 0 && (bw == win_w || bw <= 0) && (bh == win_h || bh <= 0)) {
@@ -2945,7 +3068,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 16, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 17, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);
