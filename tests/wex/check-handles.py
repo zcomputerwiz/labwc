@@ -28,6 +28,7 @@ def command(p, text):
 def pixel(name, color):
     time.sleep(.2)
     target = root / 'output' / ('handles-' + name + '.png')
+    target.parent.mkdir(exist_ok=True)   # the suite may write its own output elsewhere
     subprocess.run(['grim', str(target)], check=True)
     with Image.open(target) as image:
         assert image.convert('RGB').getpixel((175, 175)) == color, name

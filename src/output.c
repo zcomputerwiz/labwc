@@ -1069,6 +1069,17 @@ do_output_layout_change(struct server *server)
 		}
 		output_update_for_layout_change(server);
 		seat_output_layout_changed(&server->seat);
+#if HAVE_SCENEFX
+		/* Mica's cached blur spans the layout: follow its new box, and draw the cache again for every output (an added
+		 * output may reuse the index of one that had drawn it) */
+		if (server->mica_blur) {
+			struct wlr_box layout;
+			wlr_output_layout_get_box(server->output_layout, NULL, &layout);
+			wlr_scene_node_set_position(&server->mica_blur->node, layout.x, layout.y);
+			wlr_scene_optimized_blur_set_size(server->mica_blur, layout.width, layout.height);
+			wlr_scene_optimized_blur_mark_dirty(server->mica_blur);
+		}
+#endif
 	}
 }
 
