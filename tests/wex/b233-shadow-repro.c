@@ -2,7 +2,7 @@
 /* Copyright 2026 WineExplorer contributors */
 
 /*
- * B233 reproduction: SceneFX box_shadow.frag on the CPU, for the "Soft Shadow: Right edge pixels (840..860, 400)"
+ * B233 and BGFX-1 reproduction: SceneFX box_shadow.frag and tex.frag on the CPU, for the "Soft Shadow: Right edge pixels (840..860, 400)"
  * check of tests/wex/run-blur.sh (step 8: a 400x300 window at (440, 250), radius 16, blur_sigma 24, alpha 0.22,
  * over a blue background; the check reads the blue channel).
  *
@@ -144,8 +144,34 @@ static void run(const char *name, float centre, float inset)
 	printf("; worst dithered drop %d at step %d\n", worst, worst_i);
 }
 
+/*
+ * BGFX-1: tex.frag on an opaque red 200x200 buffer at (300, 250) over blue: the content shows where
+ * corner_alpha(size - 2 * inset, position + inset) is 0. Prints red,blue at the pixels the svga screenshots read.
+ */
+static void run_tex(const char *name, float centre, float inset, float radius)
+{
+	static const int px[][2] = { { 300, 250 }, { 301, 251 }, { 300, 350 }, { 400, 250 }, { 499, 449 } };
+	printf("%-40s", name);
+	for (unsigned i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
+		float a = corner_alpha(200 - 2 * inset, 200 - 2 * inset, 300 + inset, 250 + inset, radius,
+			px[i][0] + centre, px[i][1] + centre);
+		printf(" (%d,%d) %3d,%3d", px[i][0], px[i][1], blue(a), 255 - blue(a));
+	}
+	printf("\n");
+}
+
 int main(void)
 {
+	printf("== BGFX-1 tex.frag ==   red,blue at corner, one in, left mid, top mid, bottom-right\n");
+	run_tex("GL centres, inset 0.25, r 0 (old)", 0.5f, 0.25f, 0);
+	run_tex("svga centres, inset 0.25, r 0 (old)", 0.0f, 0.25f, 0);
+	run_tex("GL centres, inset 0, r 0 (fix)", 0.5f, 0.0f, 0);
+	run_tex("svga centres, inset 0, r 0 (fix)", 0.0f, 0.0f, 0);
+	run_tex("GL centres, inset 0.25, r 16 (old)", 0.5f, 0.25f, 16);
+	run_tex("svga centres, inset 0.25, r 16 (old)", 0.0f, 0.25f, 16);
+	run_tex("GL centres, inset 0, r 16 (fix)", 0.5f, 0.0f, 16);
+	run_tex("svga centres, inset 0, r 16 (fix)", 0.0f, 0.0f, 16);
+
 	for (half_mode = 0; half_mode < 2; half_mode++) {
 		printf("== %s ==   blue at x = 840..860, y = 400 (no dither)\n", half_mode ? "mediump (half)" : "highp (float)");
 		run("GL centres, clip inset 0.75 (old)", 0.5f, 0.75f);
