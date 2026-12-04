@@ -33,7 +33,7 @@ PROTO_GEN_H = \
 PROTO_OBJS = $(PROTO_GEN_C:.c=.o)
 COMMON_OBJS = shm-common.o $(PROTO_OBJS)
 
-TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client
+TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client
 
 all: $(TARGETS)
 
@@ -127,6 +127,9 @@ frame-client: frame-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 surface-effects-client: surface-effects-client.o $(COMMON_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
+geometry-source-client: geometry-source-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 clean:

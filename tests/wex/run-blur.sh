@@ -328,5 +328,24 @@ run_check "Surface Effects Destroyed: Bottom-right corner (499, 449) reverts to 
     python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/13_fx_destroyed.png" 499 449 FF0000 5
 
 echo "=========================================================="
+echo " Running Foreign Geometry Source v18 Scenario"
+echo "=========================================================="
+
+rm -f "$BARRIER_DIR"/*
+"$SCRIPT_DIR/geometry-source-client" --socket wex-shell-0 --normal-socket wayland-0 --barrier-dir "$BARRIER_DIR" &
+GS_PID=$!
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_gs_scale_150" ]; then break; fi; sleep 0.05; done
+WAYLAND_DISPLAY=wex-shell-0 wlr-randr --output HEADLESS-1 --scale 1.5
+touch "$BARRIER_DIR/b_gs_scale_150_cont"
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_gs_scale_100" ]; then break; fi; sleep 0.05; done
+WAYLAND_DISPLAY=wex-shell-0 wlr-randr --output HEADLESS-1 --scale 1
+touch "$BARRIER_DIR/b_gs_scale_100_cont"
+
+run_check "Foreign Geometry Source (SceneFX): configure_foreign serial, snapping, client resize 0, scale 120->180, v17 compat" \
+    wait "$GS_PID"
+
+echo "=========================================================="
 echo " All blur checks passed ($TESTS_PASSED/$((TESTS_PASSED + TESTS_FAILED)))"
 echo "=========================================================="

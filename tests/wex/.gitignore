@@ -8,6 +8,7 @@ handle-client
 corner-client
 frame-client
 surface-effects-client
+geometry-source-client
 *.o
 *-protocol.c
 *-protocol.h

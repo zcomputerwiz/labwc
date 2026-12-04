@@ -367,6 +367,23 @@ run_check "Surface Effects (Pixman): Subsurface centre (400, 350) is Red" \
 run_check "Surface Effects (Pixman): Parent background (220, 220) is Blue" \
     python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/28_fx_pixman_committed.png" 220 220 0000FF 5
 
+# TEST 28: wex_foreign_window_v1 v18 geometry_source (serial, scale, client resize, v17 compat)
+rm -f "$BARRIER_DIR"/*
+echo "Testing wex_foreign_window_v1 v18 geometry_source (pixman build)..."
+"$SCRIPT_DIR/geometry-source-client" --socket wex-shell-0 --normal-socket wayland-0 --barrier-dir "$BARRIER_DIR" &
+GS_PID=$!
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_gs_scale_150" ]; then break; fi; sleep 0.05; done
+WAYLAND_DISPLAY=wex-shell-0 wlr-randr --output HEADLESS-1 --scale 1.5
+touch "$BARRIER_DIR/b_gs_scale_150_cont"
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_gs_scale_100" ]; then break; fi; sleep 0.05; done
+WAYLAND_DISPLAY=wex-shell-0 wlr-randr --output HEADLESS-1 --scale 1
+touch "$BARRIER_DIR/b_gs_scale_100_cont"
+
+run_check "Foreign Geometry Source (Pixman): configure_foreign serial, snapping, client resize 0, scale 120->180, v17 compat" \
+    wait "$GS_PID"
+
 echo "=========================================================="
 echo " ALL TESTS PASSED SUCCESSFULLY ($TESTS_PASSED/$TESTS_PASSED)"
 echo " Screenshots saved in: $OUT_DIR"
