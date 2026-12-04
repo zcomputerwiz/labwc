@@ -240,5 +240,81 @@ run_check "Soft Shadow: Bottom edge pixels (640, 550..570) fall off gradually an
     python3 "$SCRIPT_DIR/verify.py" check-shadow-falloff "$OUT_DIR/08_blur_shadow.png" 640 550 21 y 2 15 8
 
 echo "=========================================================="
+echo " Running Render Surface v2 Corner Radius & Filter Scenario"
+echo "=========================================================="
+
+rm -f "$BARRIER_DIR"/*
+"$SCRIPT_DIR/render-surface-client" --socket wex-shell-0 --barrier-dir "$BARRIER_DIR" &
+RS_PID=$!
+
+# Step 1: set_corner_radius(16, ALL) without commit
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_uncommitted" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/09_rs_uncommitted.png"
+touch "$BARRIER_DIR/b_rs_uncommitted_cont"
+
+# Step 2: committed radius 16 on all corners
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_committed" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/10_rs_committed.png"
+touch "$BARRIER_DIR/b_rs_committed_cont"
+
+# Step 3: committed partial corner mask (top-left | bottom-right)
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_partial" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/11_rs_partial.png"
+touch "$BARRIER_DIR/b_rs_partial_cont"
+
+# Step 4: committed radius 0 (cleared)
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_cleared" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/12_rs_cleared.png"
+touch "$BARRIER_DIR/b_rs_cleared_cont"
+
+wait "$RS_PID"
+
+# Verification 9: Render Surface v2 (double-buffered corner radius + corner mask + clear)
+run_check "Render Surface Uncommitted: Top-left corner (300, 250) stays Red before commit" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_rs_uncommitted.png" 300 250 FF0000 5
+
+run_check "Render Surface Uncommitted: Bottom-right corner (499, 449) stays Red before commit" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_rs_uncommitted.png" 499 449 FF0000 5
+
+run_check "Render Surface Uncommitted: Centre (400, 350) is Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_rs_uncommitted.png" 400 350 FF0000 5
+
+run_check "Render Surface Radius 16: Top-left corner (300, 250) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 300 250 0000FF 5
+
+run_check "Render Surface Radius 16: Top-right corner (499, 250) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 499 250 0000FF 5
+
+run_check "Render Surface Radius 16: Bottom-left corner (300, 449) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 300 449 0000FF 5
+
+run_check "Render Surface Radius 16: Bottom-right corner (499, 449) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 499 449 0000FF 5
+
+run_check "Render Surface Radius 16: Centre (400, 350) is buffer Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 400 350 FF0000 5
+
+run_check "Render Surface Partial (TL|BR): Top-left corner (300, 250) is clipped to Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 300 250 0000FF 5
+
+run_check "Render Surface Partial (TL|BR): Bottom-right corner (499, 449) is clipped to Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 499 449 0000FF 5
+
+run_check "Render Surface Partial (TL|BR): Top-right corner (499, 250) stays sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 499 250 FF0000 5
+
+run_check "Render Surface Partial (TL|BR): Bottom-left corner (300, 449) stays sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 300 449 FF0000 5
+
+run_check "Render Surface Cleared: Top-left corner (300, 250) is restored to sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_rs_cleared.png" 300 250 FF0000 5
+
+run_check "Render Surface Cleared: Bottom-right corner (499, 449) is restored to sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_rs_cleared.png" 499 449 FF0000 5
+
+run_check "Render Surface Cleared: Centre (400, 350) remains Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_rs_cleared.png" 400 350 FF0000 5
+
+echo "=========================================================="
 echo " All blur checks passed ($TESTS_PASSED/$((TESTS_PASSED + TESTS_FAILED)))"
 echo "=========================================================="

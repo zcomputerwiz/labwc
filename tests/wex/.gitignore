@@ -6,6 +6,8 @@ policy-client
 foreign-client
 handle-client
 corner-client
+frame-client
+render-surface-client
 *.o
 *-protocol.c
 *-protocol.h
