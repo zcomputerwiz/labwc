@@ -1883,6 +1883,16 @@ view_adjust_for_layout_change(struct view *view)
 		 * so scene intersection alone cannot deliver its new preferred scale. */
 		if (view->surface && output_is_usable(view->output))
 			wlr_fractional_scale_v1_notify_scale(view->surface, view->output->wlr_output->scale);
+		/* A maximized or fullscreen Wine window cannot size itself: xdg gives
+		 * it its size in a configure. Wine re-maximizes it for the new work
+		 * area (win32u, SPI_SETWORKAREA) and waits for the matching configure,
+		 * which every compositor sends to a maximized window whose output
+		 * changed; without it the window stayed at the old output's size and
+		 * never showed its new buffer (B232). Not for a frame hosting a native
+		 * client (its group transaction places both) or for that client. */
+		if (view->wex_window && !view->wex_foreign_frame && !view->wex_window->scene &&
+				!view_is_floating(view) && output_is_usable(view->output))
+			view_apply_special_geometry(view);
 		view_update_outputs(view);
 		return;
 	}
