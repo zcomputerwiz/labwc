@@ -645,6 +645,8 @@ struct wex_surface_effects {
 	struct wex_surface_effects_state applied;
 	/* Scene buffers showing this surface (wex_surface_effects_buffer.link). */
 	struct wl_list buffers;
+	/* A buffer could not be tracked: the next apply walks the scene. */
+	bool rediscover;
 };
 
 /* Tracks one scene buffer of an effects surface; an addon on the buffer
@@ -762,6 +764,8 @@ surface_effects_add_buffer(struct wex_surface_effects *fx, struct wlr_scene_buff
 			wlr_addon_init(&ref->addon, &buf->node.addons, fx,
 				&surface_effects_buffer_addon_impl);
 			wl_list_insert(&fx->buffers, &ref->link);
+		} else {
+			fx->rediscover = true;
 		}
 	}
 	apply_surface_effects_to_buffer(fx, buf, mirror);
@@ -831,7 +835,7 @@ surface_effects_apply(struct wex_surface_effects *fx)
 	if (!fx || !fx->manager || !fx->manager->server || !fx->manager->server->scene) {
 		return;
 	}
-	if (!wl_list_empty(&fx->buffers)) {
+	if (!wl_list_empty(&fx->buffers) && !fx->rediscover) {
 		struct wex_surface_effects_buffer *ref;
 		wl_list_for_each(ref, &fx->buffers, link) {
 			apply_surface_effects_to_buffer(fx, ref->buf, ref->mirror);
@@ -841,7 +845,10 @@ surface_effects_apply(struct wex_surface_effects *fx)
 	/* ponytail: no hook has seen a buffer of this surface yet (a tree the
 	 * subtree hooks do not cover, e.g. a top-level popup), so find it by a
 	 * scene walk. Runs only on map or a state change while nothing is
-	 * tracked; hook more trees if that ever shows up in a profile. */
+	 * tracked (or after a failed allocation left a buffer untracked); hook
+	 * more trees if that ever shows up in a profile. The walk sets
+	 * rediscover again if an allocation fails once more. */
+	fx->rediscover = false;
 	apply_surface_effects_for_surface_in_tree(&fx->manager->server->scene->tree.node, fx);
 }
 
