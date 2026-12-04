@@ -267,12 +267,17 @@ for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_cleared" ]; then break; fi; sle
 grim "$OUT_DIR/12_fx_cleared.png"
 touch "$BARRIER_DIR/b_fx_cleared_cont"
 
+# Step (r): radius 16 again, then the subsurface is remapped with a new wl_subsurface (new scene buffer)
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_remapped" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/12b_fx_remapped.png"
+touch "$BARRIER_DIR/b_fx_remapped_cont"
+
 # Step (d2): destroyed effects object reverts on next commit
 for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_destroyed" ]; then break; fi; sleep 0.05; done
 grim "$OUT_DIR/13_fx_destroyed.png"
 touch "$BARRIER_DIR/b_fx_destroyed_cont"
 
-run_check "Surface Effects Client: v16 compat, already_exists, surface_destroyed, sync subsurface" \
+run_check "Surface Effects Client: v16 compat, already_exists, surface_destroyed, invalid_filter, sync subsurface, remap" \
     wait "$FX_PID"
 
 # Verification 9: Surface Effects v1 (synchronized subsurface corner radius + mask + clear + destroy)
@@ -320,6 +325,15 @@ run_check "Surface Effects Cleared: Bottom-right corner (499, 449) is restored t
 
 run_check "Surface Effects Cleared: Centre (400, 350) remains Red" \
     python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_fx_cleared.png" 400 350 FF0000 5
+
+run_check "Surface Effects Remapped: Top-left corner (300, 250) is clipped to Blue on the new buffer" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12b_fx_remapped.png" 300 250 0000FF 5
+
+run_check "Surface Effects Remapped: Bottom-right corner (499, 449) is clipped to Blue on the new buffer" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12b_fx_remapped.png" 499 449 0000FF 5
+
+run_check "Surface Effects Remapped: Centre (400, 350) is Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12b_fx_remapped.png" 400 350 FF0000 5
 
 run_check "Surface Effects Destroyed: Top-left corner (300, 250) reverts to sharp Red" \
     python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/13_fx_destroyed.png" 300 250 FF0000 5

@@ -282,6 +282,7 @@
     </description>
     <enum name="error">
       <entry name="surface_destroyed" value="0" summary="associated wl_surface was destroyed"/>
+      <entry name="invalid_filter" value="1" summary="set_filter mode is not a filter enum value"/>
     </enum>
     <enum name="corner" bitfield="true">
       <description summary="corners to round, matching SceneFX enum corner_location"/>
@@ -322,7 +323,8 @@
         Double-buffered state applied on the surface's next wl_surface.commit
         (or when cached state is applied for a synchronized wl_subsurface).
         mode selects linear (0) or nearest-neighbour (1) filtering when the
-        surface buffer is scaled.
+        surface buffer is scaled. Any other mode raises the invalid_filter
+        protocol error.
       </description>
       <arg name="mode" type="uint" enum="filter"/>
     </request>

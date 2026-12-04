@@ -641,6 +641,18 @@ struct wex_surface_effects {
 	struct wl_listener surface_map;
 	struct wex_surface_effects_state pending;
 	struct wex_surface_effects_state current;
+	/* State last pushed to the buffers by a commit. */
+	struct wex_surface_effects_state applied;
+	/* Scene buffers showing this surface (wex_surface_effects_buffer.link). */
+	struct wl_list buffers;
+};
+
+/* Tracks one scene buffer of an effects surface; an addon on the buffer
+ * node, so it goes away with the node. */
+struct wex_surface_effects_buffer {
+	struct wl_list link;
+	struct wlr_addon addon;
+	struct wlr_scene_buffer *buf;
 };
 
 static void surface_effects_addon_destroy(struct wlr_addon *addon);
@@ -714,6 +726,36 @@ apply_surface_effects_to_buffer(struct wex_surface_effects *fx,
 }
 
 static void
+surface_effects_buffer_addon_destroy(struct wlr_addon *addon)
+{
+	struct wex_surface_effects_buffer *ref = wl_container_of(addon, ref, addon);
+	wlr_addon_finish(&ref->addon);
+	wl_list_remove(&ref->link);
+	free(ref);
+}
+
+static const struct wlr_addon_interface surface_effects_buffer_addon_impl = {
+	.name = "wex_surface_effects_v1_buffer",
+	.destroy = surface_effects_buffer_addon_destroy,
+};
+
+/* Remember buf as one of fx's scene buffers and apply the effects to it. */
+static void
+surface_effects_add_buffer(struct wex_surface_effects *fx, struct wlr_scene_buffer *buf)
+{
+	if (!wlr_addon_find(&buf->node.addons, fx, &surface_effects_buffer_addon_impl)) {
+		struct wex_surface_effects_buffer *ref = calloc(1, sizeof(*ref));
+		if (ref) {
+			ref->buf = buf;
+			wlr_addon_init(&ref->addon, &buf->node.addons, fx,
+				&surface_effects_buffer_addon_impl);
+			wl_list_insert(&fx->buffers, &ref->link);
+		}
+	}
+	apply_surface_effects_to_buffer(fx, buf);
+}
+
+static void
 apply_surface_effects_for_surface_in_tree(struct wlr_scene_node *node,
 		struct wex_surface_effects *fx)
 {
@@ -724,7 +766,7 @@ apply_surface_effects_for_surface_in_tree(struct wlr_scene_node *node,
 		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
 		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
 		if (scene_surface && scene_surface->surface == fx->surface) {
-			apply_surface_effects_to_buffer(fx, buf);
+			surface_effects_add_buffer(fx, buf);
 		}
 		return;
 	}
@@ -748,7 +790,7 @@ apply_all_surface_effects_in_tree(struct wlr_scene_node *node)
 		if (scene_surface && scene_surface->surface) {
 			struct wex_surface_effects *fx = find_surface_effects(scene_surface->surface);
 			if (fx) {
-				apply_surface_effects_to_buffer(fx, buf);
+				surface_effects_add_buffer(fx, buf);
 			}
 		}
 		return;
@@ -777,17 +819,41 @@ surface_effects_apply(struct wex_surface_effects *fx)
 	if (!fx || !fx->manager || !fx->manager->server || !fx->manager->server->scene) {
 		return;
 	}
+	if (!wl_list_empty(&fx->buffers)) {
+		struct wex_surface_effects_buffer *ref;
+		wl_list_for_each(ref, &fx->buffers, link) {
+			apply_surface_effects_to_buffer(fx, ref->buf);
+		}
+		return;
+	}
+	/* ponytail: no hook has seen a buffer of this surface yet (a tree the
+	 * subtree hooks do not cover, e.g. a top-level popup), so find it by a
+	 * scene walk. Runs only on map or a state change while nothing is
+	 * tracked; hook more trees if that ever shows up in a profile. */
 	apply_surface_effects_for_surface_in_tree(&fx->manager->server->scene->tree.node, fx);
+}
+
+static bool
+surface_effects_state_equal(const struct wex_surface_effects_state *a,
+		const struct wex_surface_effects_state *b)
+{
+	return a->corner_radius == b->corner_radius && a->corners == b->corners
+		&& a->filter_mode == b->filter_mode
+		&& a->corner_radius_set == b->corner_radius_set
+		&& a->reset_corner_radius == b->reset_corner_radius;
 }
 
 static void
 surface_effects_handle_commit(struct wl_listener *listener, void *data)
 {
 	struct wex_surface_effects *fx = wl_container_of(listener, fx, surface_commit);
-	surface_effects_apply(fx);
-	if (fx->current.reset_corner_radius) {
-		fx->current.reset_corner_radius = false;
+	/* Buffers created later get the effects from the subtree hooks and the
+	 * map handler, so a commit only has to push a changed state. */
+	if (!surface_effects_state_equal(&fx->current, &fx->applied)) {
+		surface_effects_apply(fx);
 	}
+	fx->current.reset_corner_radius = false;
+	fx->applied = fx->current;
 }
 
 static void
@@ -803,6 +869,10 @@ surface_effects_destroy_internal(struct wex_surface_effects *fx)
 	wl_list_remove(&fx->link);
 	wl_list_remove(&fx->surface_commit.link);
 	wl_list_remove(&fx->surface_map.link);
+	struct wex_surface_effects_buffer *ref, *ref_tmp;
+	wl_list_for_each_safe(ref, ref_tmp, &fx->buffers, link) {
+		surface_effects_buffer_addon_destroy(&ref->addon);
+	}
 	wlr_surface_synced_finish(&fx->synced);
 	wlr_addon_finish(&fx->addon);
 	if (fx->resource) {
@@ -894,6 +964,9 @@ surface_effects_set_filter(struct wl_client *client, struct wl_resource *resourc
 		filter_mode = WLR_SCALE_FILTER_NEAREST;
 		break;
 	default:
+		wl_resource_post_error(resource,
+			WEX_SURFACE_EFFECTS_V1_ERROR_INVALID_FILTER,
+			"unknown filter mode %u", mode);
 		return;
 	}
 	fx->pending.filter_mode = filter_mode;
@@ -937,6 +1010,8 @@ handle_manager_get_surface_effects(struct wl_client *client, struct wl_resource 
 		}
 		fx->manager = manager;
 		fx->surface = surface;
+		wl_list_init(&fx->buffers);
+		surface_effects_state_init(&fx->applied);
 		if (!wlr_surface_synced_init(&fx->synced, surface,
 				&surface_effects_synced_impl, &fx->pending, &fx->current)) {
 			free(fx);
@@ -2491,6 +2566,8 @@ thumbnail_mirror_get(struct wex_thumbnail_entry *entry, struct wlr_surface *surf
 		return NULL;
 	}
 	if (scene_surface->buffer) {
+		/* A mirror keeps the surface's corner clip; thumbnails always filter linearly. */
+		apply_all_surface_effects_in_tree(&scene_surface->buffer->node);
 		wlr_scene_buffer_set_filter_mode(scene_surface->buffer,
 			WLR_SCALE_FILTER_BILINEAR);
 	}

@@ -352,11 +352,18 @@ touch "$BARRIER_DIR/b_fx_partial_cont"
 for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_cleared" ]; then break; fi; sleep 0.05; done
 touch "$BARRIER_DIR/b_fx_cleared_cont"
 
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_remapped" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/29_fx_pixman_remapped.png"
+touch "$BARRIER_DIR/b_fx_remapped_cont"
+
 for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_destroyed" ]; then break; fi; sleep 0.05; done
 touch "$BARRIER_DIR/b_fx_destroyed_cont"
 
-run_check "Surface Effects (Pixman): v16 compat, already_exists, surface_destroyed, sync subsurface" \
+run_check "Surface Effects (Pixman): v16 compat, already_exists, surface_destroyed, invalid_filter, sync subsurface, remap" \
     wait "$FX_PID"
+
+run_check "Surface Effects (Pixman): Remapped subsurface centre (400, 350) is Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/29_fx_pixman_remapped.png" 400 350 FF0000 5
 
 run_check "Surface Effects (Pixman): Corner radius accepted and ignored, top-left (300, 250) stays Red" \
     python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/28_fx_pixman_committed.png" 300 250 FF0000 5

@@ -251,6 +251,60 @@ test_surface_destroyed_error(const char *socket_name)
 	return 0;
 }
 
+/* set_filter with a mode outside the filter enum must raise invalid_filter. */
+static int
+test_invalid_filter_error(const char *socket_name)
+{
+	struct wl_display *display = wl_display_connect(socket_name);
+	if (!display) {
+		fprintf(stderr, "[surface-effects-client] failed to connect for invalid_filter check\n");
+		return 1;
+	}
+	struct wl_registry *registry = wl_display_get_registry(display);
+	struct proto_check_state st = { .bind_version = 17 };
+	wl_registry_add_listener(registry, &proto_check_listener, &st);
+	wl_display_roundtrip(display);
+
+	if (!st.manager || !st.compositor) {
+		fprintf(stderr, "[surface-effects-client] missing manager v17 or compositor\n");
+		if (st.manager) wex_window_manager_v1_destroy(st.manager);
+		if (st.compositor) wl_compositor_destroy(st.compositor);
+		wl_registry_destroy(registry);
+		wl_display_disconnect(display);
+		return 1;
+	}
+
+	struct wl_surface *surface = wl_compositor_create_surface(st.compositor);
+	struct wex_surface_effects_v1 *fx =
+		wex_window_manager_v1_get_surface_effects(st.manager, surface);
+	wex_surface_effects_v1_set_filter(fx, 2);
+	int rt = wl_display_roundtrip(display);
+	int err = wl_display_get_error(display);
+	const struct wl_interface *iface = NULL;
+	uint32_t err_id = 0;
+	uint32_t proto_code = 0;
+	if (err == EPROTO) {
+		proto_code = wl_display_get_protocol_error(display, &iface, &err_id);
+	}
+
+	wex_surface_effects_v1_destroy(fx);
+	wl_surface_destroy(surface);
+	wex_window_manager_v1_destroy(st.manager);
+	wl_compositor_destroy(st.compositor);
+	wl_registry_destroy(registry);
+	wl_display_disconnect(display);
+
+	if (rt >= 0 || err != EPROTO ||
+	    iface != &wex_surface_effects_v1_interface ||
+	    proto_code != WEX_SURFACE_EFFECTS_V1_ERROR_INVALID_FILTER) {
+		fprintf(stderr, "[surface-effects-client] expected invalid_filter error, got rt=%d err=%d iface=%s code=%u\n",
+			rt, err, iface ? iface->name : "(null)", proto_code);
+		return 1;
+	}
+	printf("[surface-effects-client] invalid_filter protocol error check OK\n");
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -272,6 +326,9 @@ main(int argc, char **argv)
 		return 1;
 	}
 	if (test_surface_destroyed_error(socket_name) != 0) {
+		return 1;
+	}
+	if (test_invalid_filter_error(socket_name) != 0) {
 		return 1;
 	}
 
@@ -378,12 +435,31 @@ main(int argc, char **argv)
 	wl_display_roundtrip(ctx.display);
 	barrier_signal_and_wait(barrier_dir, "b_fx_cleared", "b_fx_cleared_cont");
 
-	/* Step (d2): set radius 16 + commit, then destroy effects object -> next commit reverts to none. */
-	printf("[surface-effects-client] Step (d2): destroy effects object -> next commit reverts to none...\n");
+	/* Step (r): radius 16 + commit, then unmap the subsurface by destroying its wl_subsurface
+	 * and remap it with a new one. The compositor creates a new scene buffer for the
+	 * surface; the unchanged effects state (no request after the remap) must still apply. */
+	printf("[surface-effects-client] Step (r): radius 16, then remap with a new wl_subsurface...\n");
 	wex_surface_effects_v1_set_corner_radius(fx, 16, WEX_SURFACE_EFFECTS_V1_CORNER_ALL);
 	wl_surface_commit(sub_surface);
 	wl_surface_commit(parent_win.surface);
 	wl_display_roundtrip(ctx.display);
+
+	wl_subsurface_destroy(sub);
+	wl_surface_commit(parent_win.surface);
+	wl_display_roundtrip(ctx.display);
+
+	sub = wl_subcompositor_get_subsurface(ctx.subcompositor, sub_surface, parent_win.surface);
+	wl_subsurface_set_sync(sub);
+	wl_subsurface_set_position(sub, 100, 50);
+	wl_surface_attach(sub_surface, sub_buf.wl_buffer, 0, 0);
+	wl_surface_damage(sub_surface, 0, 0, 200, 200);
+	wl_surface_commit(sub_surface);
+	wl_surface_commit(parent_win.surface);
+	wl_display_roundtrip(ctx.display);
+	barrier_signal_and_wait(barrier_dir, "b_fx_remapped", "b_fx_remapped_cont");
+
+	/* Step (d2): destroy effects object (radius 16 still set) -> next commit reverts to none. */
+	printf("[surface-effects-client] Step (d2): destroy effects object -> next commit reverts to none...\n");
 
 	wex_surface_effects_v1_destroy(fx);
 	fx = NULL;
