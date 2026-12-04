@@ -174,6 +174,9 @@ struct wlr_scene_optimized_blur {
 	int width, height;
 
 	bool dirty;
+	/* wexcomp: the outputs (bit = wlr_scene_output index) that have drawn the cache since it was marked dirty; dirty is
+	 * cleared once every output has */
+	uint64_t drawn_outputs;
 };
 
 struct wlr_scene_outputs_update_event {

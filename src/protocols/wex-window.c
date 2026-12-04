@@ -1626,6 +1626,11 @@ wex_window_update_effects(struct wex_window *win)
 				if (!server->mica_blur) {
 					server->mica_blur = wlr_scene_optimized_blur_create(server->desktop_tree,
 						layout.width, layout.height);
+					/* SceneFX creates the node clean: without this the cache is never drawn until the next wallpaper
+					 * commit or resize, and Mica falls back to a live blur of every window below it */
+					if (server->mica_blur) {
+						wlr_scene_optimized_blur_mark_dirty(server->mica_blur);
+					}
 				} else {
 					wlr_scene_optimized_blur_set_size(server->mica_blur, layout.width, layout.height);
 				}
