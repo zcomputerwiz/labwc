@@ -166,6 +166,14 @@ def compare_images(image1_path, image2_path, tolerance=0):
     return True
 
 def check_corner_aa(image_path, x, y, bg_hex, fg_hex, min_edge_dist=15):
+    # The anti-aliased band of a rounded corner is one pixel wide: a driver whose pixel centres differ by half a pixel
+    # (Mesa svga under VirtualBox VMSVGA) puts the blended pixel one pixel over. Any pixel within 1 px will do.
+    for dx, dy in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)]:
+        if check_corner_aa_at(image_path, x + dx, y + dy, bg_hex, fg_hex, min_edge_dist):
+            return True
+    return False
+
+def check_corner_aa_at(image_path, x, y, bg_hex, fg_hex, min_edge_dist=15):
     img = Image.open(image_path).convert('RGB')
     if x < 0 or x >= img.width or y < 0 or y >= img.height:
         print(f"FAIL: Pixel ({x}, {y}) outside image bounds {img.size}")
