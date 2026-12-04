@@ -240,80 +240,92 @@ run_check "Soft Shadow: Bottom edge pixels (640, 550..570) fall off gradually an
     python3 "$SCRIPT_DIR/verify.py" check-shadow-falloff "$OUT_DIR/08_blur_shadow.png" 640 550 21 y 2 15 8
 
 echo "=========================================================="
-echo " Running Render Surface v2 Corner Radius & Filter Scenario"
+echo " Running Surface Effects v1 (Synchronized Subsurface) Scenario"
 echo "=========================================================="
 
 rm -f "$BARRIER_DIR"/*
-"$SCRIPT_DIR/render-surface-client" --socket wex-shell-0 --barrier-dir "$BARRIER_DIR" &
-RS_PID=$!
+"$SCRIPT_DIR/surface-effects-client" --socket wex-shell-0 --barrier-dir "$BARRIER_DIR" &
+FX_PID=$!
 
-# Step 1: set_corner_radius(16, ALL) without commit
-for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_uncommitted" ]; then break; fi; sleep 0.05; done
-grim "$OUT_DIR/09_rs_uncommitted.png"
-touch "$BARRIER_DIR/b_rs_uncommitted_cont"
+# Step (a): set_corner_radius(16, ALL) + child commit only (synchronized cache)
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_sync_cached" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/09_fx_sync_cached.png"
+touch "$BARRIER_DIR/b_fx_sync_cached_cont"
 
-# Step 2: committed radius 16 on all corners
-for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_committed" ]; then break; fi; sleep 0.05; done
-grim "$OUT_DIR/10_rs_committed.png"
-touch "$BARRIER_DIR/b_rs_committed_cont"
+# Step (b): parent commit applies synchronized child radius 16 on all corners
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_committed" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/10_fx_committed.png"
+touch "$BARRIER_DIR/b_fx_committed_cont"
 
-# Step 3: committed partial corner mask (top-left | bottom-right)
-for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_partial" ]; then break; fi; sleep 0.05; done
-grim "$OUT_DIR/11_rs_partial.png"
-touch "$BARRIER_DIR/b_rs_partial_cont"
+# Step (c): committed partial corner mask (top-left | bottom-right)
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_partial" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/11_fx_partial.png"
+touch "$BARRIER_DIR/b_fx_partial_cont"
 
-# Step 4: committed radius 0 (cleared)
-for i in {1..100}; do if [ -f "$BARRIER_DIR/b_rs_cleared" ]; then break; fi; sleep 0.05; done
-grim "$OUT_DIR/12_rs_cleared.png"
-touch "$BARRIER_DIR/b_rs_cleared_cont"
+# Step (d): committed radius 0 (cleared)
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_cleared" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/12_fx_cleared.png"
+touch "$BARRIER_DIR/b_fx_cleared_cont"
 
-wait "$RS_PID"
+# Step (d2): destroyed effects object reverts on next commit
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_destroyed" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/13_fx_destroyed.png"
+touch "$BARRIER_DIR/b_fx_destroyed_cont"
 
-# Verification 9: Render Surface v2 (double-buffered corner radius + corner mask + clear)
-run_check "Render Surface Uncommitted: Top-left corner (300, 250) stays Red before commit" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_rs_uncommitted.png" 300 250 FF0000 5
+run_check "Surface Effects Client: v16 compat, already_exists, surface_destroyed, sync subsurface" \
+    wait "$FX_PID"
 
-run_check "Render Surface Uncommitted: Bottom-right corner (499, 449) stays Red before commit" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_rs_uncommitted.png" 499 449 FF0000 5
+# Verification 9: Surface Effects v1 (synchronized subsurface corner radius + mask + clear + destroy)
+run_check "Surface Effects Sync Cached: Top-left corner (300, 250) stays Red before parent commit" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_fx_sync_cached.png" 300 250 FF0000 5
 
-run_check "Render Surface Uncommitted: Centre (400, 350) is Red" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_rs_uncommitted.png" 400 350 FF0000 5
+run_check "Surface Effects Sync Cached: Bottom-right corner (499, 449) stays Red before parent commit" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_fx_sync_cached.png" 499 449 FF0000 5
 
-run_check "Render Surface Radius 16: Top-left corner (300, 250) is clipped to background Blue" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 300 250 0000FF 5
+run_check "Surface Effects Sync Cached: Centre (400, 350) is Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/09_fx_sync_cached.png" 400 350 FF0000 5
 
-run_check "Render Surface Radius 16: Top-right corner (499, 250) is clipped to background Blue" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 499 250 0000FF 5
+run_check "Surface Effects Radius 16: Top-left corner (300, 250) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_fx_committed.png" 300 250 0000FF 5
 
-run_check "Render Surface Radius 16: Bottom-left corner (300, 449) is clipped to background Blue" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 300 449 0000FF 5
+run_check "Surface Effects Radius 16: Top-right corner (499, 250) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_fx_committed.png" 499 250 0000FF 5
 
-run_check "Render Surface Radius 16: Bottom-right corner (499, 449) is clipped to background Blue" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 499 449 0000FF 5
+run_check "Surface Effects Radius 16: Bottom-left corner (300, 449) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_fx_committed.png" 300 449 0000FF 5
 
-run_check "Render Surface Radius 16: Centre (400, 350) is buffer Red" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_rs_committed.png" 400 350 FF0000 5
+run_check "Surface Effects Radius 16: Bottom-right corner (499, 449) is clipped to background Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_fx_committed.png" 499 449 0000FF 5
 
-run_check "Render Surface Partial (TL|BR): Top-left corner (300, 250) is clipped to Blue" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 300 250 0000FF 5
+run_check "Surface Effects Radius 16: Centre (400, 350) is buffer Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/10_fx_committed.png" 400 350 FF0000 5
 
-run_check "Render Surface Partial (TL|BR): Bottom-right corner (499, 449) is clipped to Blue" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 499 449 0000FF 5
+run_check "Surface Effects Partial (TL|BR): Top-left corner (300, 250) is clipped to Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_fx_partial.png" 300 250 0000FF 5
 
-run_check "Render Surface Partial (TL|BR): Top-right corner (499, 250) stays sharp Red" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 499 250 FF0000 5
+run_check "Surface Effects Partial (TL|BR): Bottom-right corner (499, 449) is clipped to Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_fx_partial.png" 499 449 0000FF 5
 
-run_check "Render Surface Partial (TL|BR): Bottom-left corner (300, 449) stays sharp Red" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_rs_partial.png" 300 449 FF0000 5
+run_check "Surface Effects Partial (TL|BR): Top-right corner (499, 250) stays sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_fx_partial.png" 499 250 FF0000 5
 
-run_check "Render Surface Cleared: Top-left corner (300, 250) is restored to sharp Red" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_rs_cleared.png" 300 250 FF0000 5
+run_check "Surface Effects Partial (TL|BR): Bottom-left corner (300, 449) stays sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/11_fx_partial.png" 300 449 FF0000 5
 
-run_check "Render Surface Cleared: Bottom-right corner (499, 449) is restored to sharp Red" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_rs_cleared.png" 499 449 FF0000 5
+run_check "Surface Effects Cleared: Top-left corner (300, 250) is restored to sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_fx_cleared.png" 300 250 FF0000 5
 
-run_check "Render Surface Cleared: Centre (400, 350) remains Red" \
-    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_rs_cleared.png" 400 350 FF0000 5
+run_check "Surface Effects Cleared: Bottom-right corner (499, 449) is restored to sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_fx_cleared.png" 499 449 FF0000 5
+
+run_check "Surface Effects Cleared: Centre (400, 350) remains Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/12_fx_cleared.png" 400 350 FF0000 5
+
+run_check "Surface Effects Destroyed: Top-left corner (300, 250) reverts to sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/13_fx_destroyed.png" 300 250 FF0000 5
+
+run_check "Surface Effects Destroyed: Bottom-right corner (499, 449) reverts to sharp Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/13_fx_destroyed.png" 499 449 FF0000 5
 
 echo "=========================================================="
 echo " All blur checks passed ($TESTS_PASSED/$((TESTS_PASSED + TESTS_FAILED)))"

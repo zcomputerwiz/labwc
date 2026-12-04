@@ -332,6 +332,41 @@ run_check "Frame Pacing: Zero output commits when idle over ~1s" \
 run_check "Content Type: wp_content_type_v1 global advertised" \
     "$SCRIPT_DIR/corner-client" --normal-socket wayland-0 --scenario content-type
 
+# TEST 27: wex_surface_effects_v1 on pixman (accepts & ignores corner radius, applies filter,
+# checks v16 render-surface compat, already_exists, surface_destroyed)
+rm -f "$BARRIER_DIR"/*
+echo "Testing wex_surface_effects_v1 (pixman build)..."
+"$SCRIPT_DIR/surface-effects-client" --socket wex-shell-0 --barrier-dir "$BARRIER_DIR" &
+FX_PID=$!
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_sync_cached" ]; then break; fi; sleep 0.05; done
+touch "$BARRIER_DIR/b_fx_sync_cached_cont"
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_committed" ]; then break; fi; sleep 0.05; done
+grim "$OUT_DIR/28_fx_pixman_committed.png"
+touch "$BARRIER_DIR/b_fx_committed_cont"
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_partial" ]; then break; fi; sleep 0.05; done
+touch "$BARRIER_DIR/b_fx_partial_cont"
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_cleared" ]; then break; fi; sleep 0.05; done
+touch "$BARRIER_DIR/b_fx_cleared_cont"
+
+for i in {1..100}; do if [ -f "$BARRIER_DIR/b_fx_destroyed" ]; then break; fi; sleep 0.05; done
+touch "$BARRIER_DIR/b_fx_destroyed_cont"
+
+run_check "Surface Effects (Pixman): v16 compat, already_exists, surface_destroyed, sync subsurface" \
+    wait "$FX_PID"
+
+run_check "Surface Effects (Pixman): Corner radius accepted and ignored, top-left (300, 250) stays Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/28_fx_pixman_committed.png" 300 250 FF0000 5
+
+run_check "Surface Effects (Pixman): Subsurface centre (400, 350) is Red" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/28_fx_pixman_committed.png" 400 350 FF0000 5
+
+run_check "Surface Effects (Pixman): Parent background (220, 220) is Blue" \
+    python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/28_fx_pixman_committed.png" 220 220 0000FF 5
+
 echo "=========================================================="
 echo " ALL TESTS PASSED SUCCESSFULLY ($TESTS_PASSED/$TESTS_PASSED)"
 echo " Screenshots saved in: $OUT_DIR"

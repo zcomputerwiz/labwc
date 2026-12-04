@@ -7,7 +7,7 @@ foreign-client
 handle-client
 corner-client
 frame-client
-render-surface-client
+surface-effects-client
 *.o
 *-protocol.c
 *-protocol.h
