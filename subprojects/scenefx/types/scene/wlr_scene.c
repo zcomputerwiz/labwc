@@ -983,8 +983,37 @@ void wlr_scene_optimized_blur_mark_dirty(struct wlr_scene_optimized_blur *blur_n
 	}
 
 	blur_node->dirty = true;
+	blur_node->drawn_outputs = 0;
 
 	scene_node_update(&blur_node->node, NULL);
+}
+
+/* wexcomp: the cache buffer is per output, the dirty flag was per node: the first output to draw cleared it, and every
+ * other output kept no cache (SceneFX's "Failed to use optimized blur" fallback) or a stale one. A node stays dirty
+ * until each output it is on has drawn it. */
+static bool optimized_blur_pending(const struct wlr_scene_optimized_blur *blur_node,
+		const struct wlr_scene_output *scene_output) {
+	return blur_node->dirty && !(blur_node->drawn_outputs & (1ull << scene_output->index));
+}
+
+static void optimized_blur_drawn(struct wlr_scene *scene, struct wlr_scene_optimized_blur *blur_node,
+		const struct wlr_scene_output *drawn) {
+	struct wlr_scene_output *scene_output;
+	struct wlr_box node_box = { .width = blur_node->width, .height = blur_node->height };
+	uint64_t on = 0;
+
+	blur_node->drawn_outputs |= 1ull << drawn->index;
+	wlr_scene_node_coords(&blur_node->node, &node_box.x, &node_box.y);
+	wl_list_for_each(scene_output, &scene->outputs, link) {
+		struct wlr_box output_box = { .x = scene_output->x, .y = scene_output->y }, overlap;
+		wlr_output_effective_resolution(scene_output->output, &output_box.width, &output_box.height);
+		if (wlr_box_intersection(&overlap, &node_box, &output_box)) {
+			on |= 1ull << scene_output->index;
+		}
+	}
+	if ((blur_node->drawn_outputs & on) == on) {
+		blur_node->dirty = false;
+	}
 }
 
 struct wlr_scene_buffer *wlr_scene_buffer_create(struct wlr_scene_tree *parent,
@@ -1705,9 +1734,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		break;
 	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
 		struct wlr_scene_optimized_blur *scene_blur = wlr_scene_optimized_blur_from_node(node);
-		// Re-render the optimized blur buffer when needed
+		// Re-render the optimized blur buffer when needed (wexcomp: once per output; the buffer is per output)
 		if (data->has_blur && is_scene_blur_enabled(&scene->blur_data)
-				&& scene_blur->dirty) {
+				&& optimized_blur_pending(scene_blur, data->output)) {
 			const float opacity = 1.0f;
 			enum wl_output_transform transform =
 				wlr_output_transform_invert(data->transform);
@@ -1728,7 +1757,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			};
 			bool result = fx_render_pass_add_optimized_blur(data->render_pass, &blur_options);
 			if (result) {
-				scene_blur->dirty = false;
+				optimized_blur_drawn(scene, scene_blur, data->output);
 			}
 		}
 		break;
@@ -2323,7 +2352,7 @@ static bool scene_output_has_blur(int list_len,
 			break;
 		case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
 			struct wlr_scene_optimized_blur *scene_blur = wlr_scene_optimized_blur_from_node(node);
-			if (scene_blur->dirty) {
+			if (optimized_blur_pending(scene_blur, scene_output)) {
 				apply_blur_region(node, scene_output, blur_region);
 			}
 			break;
