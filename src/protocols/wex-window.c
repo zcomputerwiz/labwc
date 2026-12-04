@@ -13,6 +13,7 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <wlr/util/addon.h>
 #include <wlr/util/transform.h>
 #include <wlr/util/log.h>
 #include "protocols/wex-window.h"
@@ -31,8 +32,8 @@
 static const struct wex_window_manager_v1_interface wex_manager_impl;
 static const struct wex_window_v1_interface wex_window_impl;
 static void handle_manager_get_render_surface(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
+static void handle_manager_get_surface_effects(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
 static void drop_render_children(struct wex_window *);
-static struct wlr_scene_buffer *find_surface_buffer(struct wlr_scene_node *, struct wlr_surface *);
 static void handle_window_surface_commit(struct wl_listener *, void *);
 static void drop_corner_pieces(struct wex_window *);
 static void drop_effects(struct wex_window *);
@@ -417,6 +418,7 @@ static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.hold_keyboard = handle_manager_hold_keyboard,
 	.release_keyboard = handle_manager_release_keyboard,
 	.set_material = handle_manager_set_material,
+	.get_surface_effects = handle_manager_get_surface_effects,
 };
 
 static void
@@ -586,6 +588,341 @@ find_window_handle(struct wex_window_manager *manager, const char *handle)
     return NULL;
 }
 
+struct wex_surface_effects_state {
+	uint32_t corner_radius;
+	uint32_t corners;
+	enum wlr_scale_filter_mode filter_mode;
+	bool corner_radius_set;
+	bool reset_corner_radius;
+};
+
+struct wex_surface_effects {
+	struct wl_list link;
+	struct wex_window_manager *manager;
+	struct wlr_surface *surface;
+	struct wl_resource *resource;
+	struct wlr_addon addon;
+	struct wlr_surface_synced synced;
+	struct wl_listener surface_commit;
+	struct wl_listener surface_map;
+	struct wex_surface_effects_state pending;
+	struct wex_surface_effects_state current;
+};
+
+static void surface_effects_addon_destroy(struct wlr_addon *addon);
+
+static const struct wlr_addon_interface surface_effects_addon_impl = {
+	.name = "wex_surface_effects_v1",
+	.destroy = surface_effects_addon_destroy,
+};
+
+static void
+surface_effects_state_init(void *data)
+{
+	struct wex_surface_effects_state *state = data;
+	*state = (struct wex_surface_effects_state){
+		.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+	};
+}
+
+static void
+surface_effects_state_move(void *dst_ptr, void *src_ptr)
+{
+	struct wex_surface_effects_state *dst = dst_ptr;
+	struct wex_surface_effects_state *src = src_ptr;
+	*dst = *src;
+	src->reset_corner_radius = false;
+}
+
+static const struct wlr_surface_synced_impl surface_effects_synced_impl = {
+	.state_size = sizeof(struct wex_surface_effects_state),
+	.init_state = surface_effects_state_init,
+	.move_state = surface_effects_state_move,
+};
+
+static struct wex_surface_effects *
+find_surface_effects(struct wlr_surface *surface)
+{
+	if (!surface) {
+		return NULL;
+	}
+	struct wlr_addon *addon = wlr_addon_find(&surface->addons,
+		&surface_effects_addon_impl, &surface_effects_addon_impl);
+	if (!addon) {
+		return NULL;
+	}
+	struct wex_surface_effects *fx = wl_container_of(addon, fx, addon);
+	return fx;
+}
+
+static void
+apply_surface_effects_to_buffer(struct wex_surface_effects *fx,
+		struct wlr_scene_buffer *buf)
+{
+	if (!fx || !buf) {
+		return;
+	}
+	wlr_scene_buffer_set_filter_mode(buf, fx->current.filter_mode);
+#if HAVE_SCENEFX
+	struct server *server = fx->manager ? fx->manager->server : NULL;
+	if (server && server->fx_renderer) {
+		if (fx->current.corner_radius_set) {
+			int r = (fx->current.corner_radius > 0 && fx->current.corners != 0)
+				? (int)fx->current.corner_radius : 0;
+			enum corner_location corners = r > 0
+				? (enum corner_location)fx->current.corners : CORNER_LOCATION_NONE;
+			wlr_scene_buffer_set_corner_radius(buf, r, corners);
+		} else if (fx->current.reset_corner_radius) {
+			wlr_scene_buffer_set_corner_radius(buf, 0, CORNER_LOCATION_NONE);
+		}
+	}
+#endif
+}
+
+static void
+apply_surface_effects_for_surface_in_tree(struct wlr_scene_node *node,
+		struct wex_surface_effects *fx)
+{
+	if (!node || !fx || !fx->surface) {
+		return;
+	}
+	if (node->type == WLR_SCENE_NODE_BUFFER) {
+		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
+		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
+		if (scene_surface && scene_surface->surface == fx->surface) {
+			apply_surface_effects_to_buffer(fx, buf);
+		}
+		return;
+	}
+	if (node->type == WLR_SCENE_NODE_TREE) {
+		struct wlr_scene_node *child;
+		wl_list_for_each(child, &wlr_scene_tree_from_node(node)->children, link) {
+			apply_surface_effects_for_surface_in_tree(child, fx);
+		}
+	}
+}
+
+static void
+apply_all_surface_effects_in_tree(struct wlr_scene_node *node)
+{
+	if (!node) {
+		return;
+	}
+	if (node->type == WLR_SCENE_NODE_BUFFER) {
+		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
+		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
+		if (scene_surface && scene_surface->surface) {
+			struct wex_surface_effects *fx = find_surface_effects(scene_surface->surface);
+			if (fx) {
+				apply_surface_effects_to_buffer(fx, buf);
+			}
+		}
+		return;
+	}
+	if (node->type == WLR_SCENE_NODE_TREE) {
+		struct wlr_scene_node *child;
+		wl_list_for_each(child, &wlr_scene_tree_from_node(node)->children, link) {
+			apply_all_surface_effects_in_tree(child);
+		}
+	}
+}
+
+void
+wex_window_manager_apply_surface_effects_tree(struct wex_window_manager *manager,
+		struct wlr_scene_node *node)
+{
+	if (!manager || !node || wl_list_empty(&manager->surface_effects)) {
+		return;
+	}
+	apply_all_surface_effects_in_tree(node);
+}
+
+static void
+surface_effects_apply(struct wex_surface_effects *fx)
+{
+	if (!fx || !fx->manager || !fx->manager->server || !fx->manager->server->scene) {
+		return;
+	}
+	apply_surface_effects_for_surface_in_tree(&fx->manager->server->scene->tree.node, fx);
+}
+
+static void
+surface_effects_handle_commit(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_effects *fx = wl_container_of(listener, fx, surface_commit);
+	surface_effects_apply(fx);
+	if (fx->current.reset_corner_radius) {
+		fx->current.reset_corner_radius = false;
+	}
+}
+
+static void
+surface_effects_handle_map(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_effects *fx = wl_container_of(listener, fx, surface_map);
+	surface_effects_apply(fx);
+}
+
+static void
+surface_effects_destroy_internal(struct wex_surface_effects *fx)
+{
+	wl_list_remove(&fx->link);
+	wl_list_remove(&fx->surface_commit.link);
+	wl_list_remove(&fx->surface_map.link);
+	wlr_surface_synced_finish(&fx->synced);
+	wlr_addon_finish(&fx->addon);
+	if (fx->resource) {
+		wl_resource_set_user_data(fx->resource, NULL);
+		fx->resource = NULL;
+	}
+	fx->surface = NULL;
+	free(fx);
+}
+
+static void
+surface_effects_addon_destroy(struct wlr_addon *addon)
+{
+	struct wex_surface_effects *fx = wl_container_of(addon, fx, addon);
+	surface_effects_destroy_internal(fx);
+}
+
+static void
+surface_effects_destroy_resource(struct wl_resource *resource)
+{
+	struct wex_surface_effects *fx = wl_resource_get_user_data(resource);
+	if (!fx) {
+		return;
+	}
+	fx->resource = NULL;
+	bool had_radius = fx->current.corner_radius_set || fx->pending.corner_radius_set;
+	fx->pending = (struct wex_surface_effects_state){
+		.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+		.reset_corner_radius = had_radius,
+	};
+}
+
+static void
+surface_effects_destroy(struct wl_client *client, struct wl_resource *resource)
+{
+	wl_resource_destroy(resource);
+}
+
+static void
+surface_effects_set_corner_radius(struct wl_client *client, struct wl_resource *resource,
+		uint32_t radius, uint32_t corners)
+{
+	struct wex_surface_effects *fx = wl_resource_get_user_data(resource);
+	if (!fx || !fx->surface) {
+		wl_resource_post_error(resource,
+			WEX_SURFACE_EFFECTS_V1_ERROR_SURFACE_DESTROYED,
+			"associated wl_surface was destroyed");
+		return;
+	}
+	if (!wex_client_is_privileged(client, fx->manager->server)) {
+		wl_resource_post_error(resource, 0, "permission denied");
+		return;
+	}
+	if (radius > 16384) {
+		radius = 16384;
+	}
+	corners &= WEX_SURFACE_EFFECTS_V1_CORNER_ALL;
+	if (radius == 0 || corners == 0) {
+		radius = 0;
+		corners = 0;
+	}
+	fx->pending.corner_radius = radius;
+	fx->pending.corners = corners;
+	fx->pending.corner_radius_set = true;
+	fx->pending.reset_corner_radius = false;
+}
+
+static void
+surface_effects_set_filter(struct wl_client *client, struct wl_resource *resource,
+		uint32_t mode)
+{
+	struct wex_surface_effects *fx = wl_resource_get_user_data(resource);
+	if (!fx || !fx->surface) {
+		wl_resource_post_error(resource,
+			WEX_SURFACE_EFFECTS_V1_ERROR_SURFACE_DESTROYED,
+			"associated wl_surface was destroyed");
+		return;
+	}
+	if (!wex_client_is_privileged(client, fx->manager->server)) {
+		wl_resource_post_error(resource, 0, "permission denied");
+		return;
+	}
+	enum wlr_scale_filter_mode filter_mode;
+	switch (mode) {
+	case WEX_SURFACE_EFFECTS_V1_FILTER_LINEAR:
+		filter_mode = WLR_SCALE_FILTER_BILINEAR;
+		break;
+	case WEX_SURFACE_EFFECTS_V1_FILTER_NEAREST:
+		filter_mode = WLR_SCALE_FILTER_NEAREST;
+		break;
+	default:
+		return;
+	}
+	fx->pending.filter_mode = filter_mode;
+}
+
+static const struct wex_surface_effects_v1_interface surface_effects_impl = {
+	.destroy = surface_effects_destroy,
+	.set_corner_radius = surface_effects_set_corner_radius,
+	.set_filter = surface_effects_set_filter,
+};
+
+static void
+handle_manager_get_surface_effects(struct wl_client *client, struct wl_resource *resource,
+		uint32_t id, struct wl_resource *surface_resource)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	if (!wex_client_is_privileged(client, manager->server)) {
+		wl_resource_post_error(resource, 0, "permission denied");
+		return;
+	}
+	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
+	struct wex_surface_effects *fx = find_surface_effects(surface);
+	if (fx && fx->resource) {
+		wl_resource_post_error(resource,
+			WEX_WINDOW_MANAGER_V1_ERROR_ALREADY_EXISTS,
+			"surface already has a wex_surface_effects_v1 object");
+		return;
+	}
+	struct wl_resource *fx_res = wl_resource_create(client,
+		&wex_surface_effects_v1_interface, 1, id);
+	if (!fx_res) {
+		wl_client_post_no_memory(client);
+		return;
+	}
+	if (!fx) {
+		fx = calloc(1, sizeof(*fx));
+		if (!fx) {
+			wl_resource_destroy(fx_res);
+			wl_client_post_no_memory(client);
+			return;
+		}
+		fx->manager = manager;
+		fx->surface = surface;
+		if (!wlr_surface_synced_init(&fx->synced, surface,
+				&surface_effects_synced_impl, &fx->pending, &fx->current)) {
+			free(fx);
+			wl_resource_destroy(fx_res);
+			wl_client_post_no_memory(client);
+			return;
+		}
+		wlr_addon_init(&fx->addon, &surface->addons,
+			&surface_effects_addon_impl, &surface_effects_addon_impl);
+		fx->surface_commit.notify = surface_effects_handle_commit;
+		wl_signal_add(&surface->events.commit, &fx->surface_commit);
+		fx->surface_map.notify = surface_effects_handle_map;
+		wl_signal_add(&surface->events.map, &fx->surface_map);
+		wl_list_insert(manager->surface_effects.prev, &fx->link);
+	}
+	fx->resource = fx_res;
+	wl_resource_set_implementation(fx_res, &surface_effects_impl,
+		fx, surface_effects_destroy_resource);
+}
+
 struct wex_render_surface {
 	struct wl_list link;
 	struct wex_window_manager *manager;
@@ -593,20 +930,8 @@ struct wex_render_surface {
 	struct wlr_surface *surface;
 	struct wex_window *parent;
 	struct wlr_scene_tree *tree;
-	struct wl_listener surface_destroy, surface_commit, tree_destroy, parent_commit;
+	struct wl_listener surface_destroy, tree_destroy, parent_commit;
 	int x, y, width, height;
-
-	/* Double-buffered v2 state: stored pending by requests, applied on surface commit */
-	uint32_t pending_corner_radius;
-	uint32_t pending_corners;
-	enum wlr_scale_filter_mode pending_filter_mode;
-	bool pending_corner_dirty;
-	bool pending_filter_dirty;
-
-	uint32_t corner_radius;
-	uint32_t corners;
-	enum wlr_scale_filter_mode filter_mode;
-	bool corner_radius_set;
 };
 
 static void render_detach(struct wex_render_surface *render)
@@ -650,44 +975,6 @@ static void render_parent_commit(struct wl_listener *listener, void *data)
 	render_update_clip(render);
 }
 
-static void render_apply_buffer_state(struct wex_render_surface *render)
-{
-	if (!render || !render->tree || !render->surface) {
-		return;
-	}
-	struct wlr_scene_buffer *buf = find_surface_buffer(&render->tree->node, render->surface);
-	if (!buf) {
-		return;
-	}
-	wlr_scene_buffer_set_filter_mode(buf, render->filter_mode);
-#if HAVE_SCENEFX
-	struct server *server = render->manager ? render->manager->server : NULL;
-	if (server && server->fx_renderer) {
-		int r = (render->corner_radius > 0 && render->corners != 0)
-			? (int)render->corner_radius : 0;
-		enum corner_location corners = r > 0
-			? (enum corner_location)render->corners : CORNER_LOCATION_NONE;
-		wlr_scene_buffer_set_corner_radius(buf, r, corners);
-	}
-#endif
-}
-
-static void render_surface_commit(struct wl_listener *listener, void *data)
-{
-	struct wex_render_surface *render = wl_container_of(listener, render, surface_commit);
-	if (render->pending_corner_dirty) {
-		render->corner_radius = render->pending_corner_radius;
-		render->corners = render->pending_corners;
-		render->corner_radius_set = true;
-		render->pending_corner_dirty = false;
-	}
-	if (render->pending_filter_dirty) {
-		render->filter_mode = render->pending_filter_mode;
-		render->pending_filter_dirty = false;
-	}
-	render_apply_buffer_state(render);
-}
-
 static void render_role_commit(struct wlr_surface *surface)
 {
 	struct wex_render_surface *render = surface->role_resource ? wl_resource_get_user_data(surface->role_resource) : NULL;
@@ -707,10 +994,7 @@ static void render_destroy_resource(struct wl_resource *resource)
 	struct wex_render_surface *render = wl_resource_get_user_data(resource);
 	if (!render) return;
 	render_detach(render);
-	if (render->surface) {
-		wl_list_remove(&render->surface_destroy.link);
-		wl_list_remove(&render->surface_commit.link);
-	}
+	if (render->surface) wl_list_remove(&render->surface_destroy.link);
 	wl_list_remove(&render->link);
 	free(render);
 }
@@ -719,7 +1003,6 @@ static void render_surface_destroy(struct wl_listener *listener, void *data)
 {
 	struct wex_render_surface *render = wl_container_of(listener, render, surface_destroy);
 	wl_list_remove(&render->surface_destroy.link);
-	wl_list_remove(&render->surface_commit.link);
 	render->surface = NULL;
 	wl_resource_destroy(render->resource);
 }
@@ -746,9 +1029,6 @@ static void render_set_parent(struct wl_client *client, struct wl_resource *reso
 		render_detach(render);
 		render->tree = wlr_scene_subsurface_tree_create(parent->view->content_tree, render->surface);
 		if (!render->tree) { wl_resource_post_no_memory(resource); return; }
-		/* Keep our commit listener after wlr_scene_surface's commit handler. */
-		wl_list_remove(&render->surface_commit.link);
-		wl_signal_add(&render->surface->events.commit, &render->surface_commit);
 		render->tree_destroy.notify = render_tree_destroy;
 		wl_signal_add(&render->tree->node.events.destroy, &render->tree_destroy);
 		render->parent = parent;
@@ -759,64 +1039,12 @@ static void render_set_parent(struct wl_client *client, struct wl_resource *reso
 	wlr_scene_node_set_position(&render->tree->node, x, y);
 	render_update_clip(render);
 	render_role_commit(render->surface);
-	render_apply_buffer_state(render);
-}
-
-static void render_set_corner_radius(struct wl_client *client, struct wl_resource *resource,
-		uint32_t radius, uint32_t corners)
-{
-	struct wex_render_surface *render = wl_resource_get_user_data(resource);
-	if (!render) {
-		return;
-	}
-	if (!wex_client_is_privileged(client, render->manager->server)) {
-		wl_resource_post_error(resource, 0, "permission denied");
-		return;
-	}
-	if (radius > 16384) {
-		radius = 16384;
-	}
-	corners &= WEX_RENDER_SURFACE_V1_CORNER_ALL;
-	if (radius == 0 || corners == 0) {
-		radius = 0;
-		corners = 0;
-	}
-	render->pending_corner_radius = radius;
-	render->pending_corners = corners;
-	render->pending_corner_dirty = true;
-}
-
-static void render_set_filter(struct wl_client *client, struct wl_resource *resource,
-		uint32_t mode)
-{
-	struct wex_render_surface *render = wl_resource_get_user_data(resource);
-	if (!render) {
-		return;
-	}
-	if (!wex_client_is_privileged(client, render->manager->server)) {
-		wl_resource_post_error(resource, 0, "permission denied");
-		return;
-	}
-	enum wlr_scale_filter_mode filter_mode;
-	switch (mode) {
-	case WEX_RENDER_SURFACE_V1_FILTER_LINEAR:
-		filter_mode = WLR_SCALE_FILTER_BILINEAR;
-		break;
-	case WEX_RENDER_SURFACE_V1_FILTER_NEAREST:
-		filter_mode = WLR_SCALE_FILTER_NEAREST;
-		break;
-	default:
-		return;
-	}
-	render->pending_filter_mode = filter_mode;
-	render->pending_filter_dirty = true;
+	wex_window_manager_apply_surface_effects_tree(render->manager, &render->tree->node);
 }
 
 static const struct wex_render_surface_v1_interface render_impl = {
 	.destroy = render_destroy,
 	.set_parent = render_set_parent,
-	.set_corner_radius = render_set_corner_radius,
-	.set_filter = render_set_filter,
 };
 
 static void handle_manager_get_render_surface(struct wl_client *client, struct wl_resource *resource,
@@ -834,16 +1062,13 @@ static void handle_manager_get_render_surface(struct wl_client *client, struct w
 	}
 	struct wex_render_surface *render = calloc(1, sizeof(*render));
 	if (!render) { wl_client_post_no_memory(client); return; }
-	uint32_t version = wl_resource_get_version(resource) >= 17 ? 2 : 1;
-	render->resource = wl_resource_create(client, &wex_render_surface_v1_interface, version, id);
+	render->resource = wl_resource_create(client, &wex_render_surface_v1_interface, 1, id);
 	if (!render->resource) { free(render); wl_client_post_no_memory(client); return; }
 	render->manager = manager; render->surface = surface;
 	wl_resource_set_implementation(render->resource, &render_impl, render, render_destroy_resource);
 	wlr_surface_set_role_object(surface, render->resource);
 	render->surface_destroy.notify = render_surface_destroy;
 	wl_signal_add(&surface->events.destroy, &render->surface_destroy);
-	render->surface_commit.notify = render_surface_commit;
-	wl_signal_add(&surface->events.commit, &render->surface_commit);
 	wl_list_insert(manager->render_surfaces.prev, &render->link);
 }
 
@@ -1158,11 +1383,9 @@ apply_scenefx_corner_radius_tree(struct wlr_scene_node *node, int radius, int wi
 	if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
 		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
-		if (scene_surface && scene_surface->surface &&
-		    scene_surface->surface->role == &render_role) {
-			struct wex_render_surface *render = scene_surface->surface->role_resource ?
-				wl_resource_get_user_data(scene_surface->surface->role_resource) : NULL;
-			if (render && render->corner_radius_set) {
+		if (scene_surface && scene_surface->surface) {
+			struct wex_surface_effects *fx = find_surface_effects(scene_surface->surface);
+			if (fx && fx->current.corner_radius_set) {
 				return;
 			}
 		}
@@ -1931,6 +2154,10 @@ handle_window_surface_commit(struct wl_listener *listener, void *data)
 {
 	struct wex_window *win = wl_container_of(listener, win, surface_commit);
 	wex_window_update_effects(win);
+	if (win->view && win->view->scene_tree) {
+		wex_window_manager_apply_surface_effects_tree(
+			win->manager, &win->view->scene_tree->node);
+	}
 #if HAVE_SCENEFX
 	/* New wallpaper or desktop pixels: Mica's cached blur samples them. */
 	struct server *server = win->manager->server;
@@ -2762,6 +2989,9 @@ wex_window_manager_on_view_map(struct view *view)
 		view->wex_window->effects_valid = false;
 	}
 	struct wex_window_manager *manager = view->server->wex_window_manager;
+	if (view->scene_tree) {
+		wex_window_manager_apply_surface_effects_tree(manager, &view->scene_tree->node);
+	}
 	if (manager->peek_active) {
 		manager_apply_peek_to_view(manager, view);
 	}
@@ -3064,6 +3294,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->windows);
 	wl_list_init(&manager->foreign_windows);
 	wl_list_init(&manager->render_surfaces);
+	wl_list_init(&manager->surface_effects);
 	wl_list_init(&manager->thumbnails);
 	wl_list_init(&manager->manager_resources);
 
@@ -3100,6 +3331,10 @@ wex_window_manager_finish(struct server *server)
 	}
 
 	struct wex_window *win, *win_tmp;
+	struct wex_surface_effects *fx, *fx_tmp;
+	wl_list_for_each_safe(fx, fx_tmp, &manager->surface_effects, link) {
+		surface_effects_destroy_internal(fx);
+	}
 	struct wex_render_surface *render, *render_tmp;
 	wl_list_for_each_safe(render, render_tmp, &manager->render_surfaces, link)
 		wl_resource_destroy(render->resource);

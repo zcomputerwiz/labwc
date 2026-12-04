@@ -163,6 +163,8 @@ subsurface_handle_commit(struct wl_listener *listener, void *data)
 		wl_container_of(listener, tracker, commit);
 	wlr_scene_node_for_each_buffer(&tracker->view->scene_tree->node,
 		update_scene_buffer_alpha, NULL);
+	wex_window_manager_apply_surface_effects_tree(
+		tracker->view->server->wex_window_manager, &tracker->view->scene_tree->node);
 }
 
 static void
@@ -230,6 +232,8 @@ handle_commit(struct wl_listener *listener, void *data)
 	assert(view->surface);
 
 	wlr_scene_node_for_each_buffer(&view->scene_tree->node, update_scene_buffer_alpha, NULL);
+	wex_window_manager_apply_surface_effects_tree(
+		view->server->wex_window_manager, &view->scene_tree->node);
 
 	if (xdg_surface->initial_commit) {
 		wlr_log(WLR_DEBUG, "scheduling configure");

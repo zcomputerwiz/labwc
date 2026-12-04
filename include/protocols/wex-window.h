@@ -13,6 +13,7 @@ struct view;
 struct wex_foreign_window;
 struct wex_scene;
 struct wlr_box;
+struct wlr_scene_node;
 struct wlr_scene_tree;
 struct wex_corner_piece;
 struct wlr_surface;
@@ -23,6 +24,7 @@ struct wex_window_manager {
 	struct wl_list windows;    /* struct wex_window.link */
 	struct wl_list foreign_windows; /* supplemental observers */
 	struct wl_list render_surfaces; /* producer-owned cross-process render roles */
+	struct wl_list surface_effects; /* struct wex_surface_effects.link */
 	struct wl_listener display_destroy;
 	struct wex_window *pointer_capture;
 	struct wl_list thumbnails;        /* struct wex_thumbnail_entry.link */
@@ -117,6 +119,8 @@ void wex_window_drop_thumbnails(struct wex_window *win);
 /* when: the display time of a present event, NULL for the time of the commit */
 void wex_window_manager_on_output_commit(struct wex_window_manager *manager, const struct timespec *when);
 void wex_window_manager_on_view_map(struct view *view);
+void wex_window_manager_apply_surface_effects_tree(struct wex_window_manager *manager,
+	struct wlr_scene_node *node);
 void wex_window_manager_refresh_thumbnails(struct wex_window_manager *manager);
 
 void wex_window_manager_init(struct server *server);
