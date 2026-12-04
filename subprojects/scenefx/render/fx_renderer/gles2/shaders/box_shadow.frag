@@ -82,10 +82,12 @@ void main() {
     // dither the alpha to break up color bands
     shadow_alpha += (random() - 0.5) / 128.0;
 
-    // Clipping
+    // Clipping. The one-pixel smoothstep ramp ends exactly on the clip edge (wexcomp, B233): upstream's 0.75 inset
+    // ended it 0.25 px outside, so a driver with integer pixel centres (Mesa svga under VirtualBox VMSVGA) faded the
+    // first shadow column outside the window and the falloff rose before it fell.
     float clip_corner_alpha = corner_alpha(
-        clip_size - 1.5,
-        clip_position + 0.75,
+        clip_size - 2.0,
+        clip_position + 1.0,
         clip_radius_top_left,
         clip_radius_top_right,
         clip_radius_bottom_left,
