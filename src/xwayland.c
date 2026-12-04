@@ -394,6 +394,7 @@ handle_request_configure(struct wl_listener *listener, void *data)
 		struct wlr_box box = {.x = event->x, .y = event->y,
 			.width = event->width, .height = event->height};
 		view_adjust_requested_size(view, &box.width, &box.height);
+		view->wex_geometry_serial = 0;
 		xwayland_view_configure(view, box);
 	} else {
 		/*

@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="17">
+  <interface name="wex_window_manager_v1" version="18">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -632,7 +632,7 @@
       <arg name="radius" type="uint" summary="corner radius in pixels (0..32)"/>
     </request>
   </interface>
-  <interface name="wex_foreign_window_v1" version="10">
+  <interface name="wex_foreign_window_v1" version="18">
     <description summary="supplemental native window observation">
       A compositor-generated token identifies a native view for its lifetime,
       across privileged connections. Tokens are never reused for another view.
@@ -683,6 +683,28 @@
         clients keep their original event set and infer no maximum.
       </description>
       <arg name="width" type="int"/><arg name="height" type="int"/>
+    </event>
+    <event name="geometry_source" since="18">
+      <description summary="origin serial and output scale of the following geometry">
+        Sent immediately before every geometry event (so before done) to
+        observers whose resource version is at least 18 (created from a
+        wex_window_manager_v1 bound at version 18 or later). Older observers
+        never receive this event.
+
+        serial is the serial of the hosting group's last configure_foreign
+        (wex_window_v1.configure_foreign / configured_foreign) whose layout this
+        geometry answers, or 0 when the native client changed its geometry on
+        its own (client-side resize, its own set_window_geometry, or a change
+        while not hosted). A client committing a slightly different size in
+        answer to that configure (size snapping) still carries the configure's
+        serial.
+
+        scale is the scale of the output whose logical coordinate space the
+        geometry is in (the output the toplevel is on), in 120ths (120 = 1.0,
+        180 = 1.5).
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="scale" type="uint"/>
     </event>
   </interface>
 </protocol>

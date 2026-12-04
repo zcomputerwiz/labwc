@@ -134,12 +134,15 @@ bool wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr
 	uint32_t keycode, uint32_t keysym, uint32_t modifiers, bool pressed);
 bool wex_window_manager_has_shell_keys(struct wex_window_manager *manager);
 struct wex_scene *wex_scene_create(struct wex_window *frame, struct view *native,
-	const struct wlr_box *client);
+	const struct wlr_box *client, uint32_t configure_serial);
 void wex_scene_destroy(struct wex_scene *scene);
 void wex_scene_view_moved(struct view *view);
 struct view *wex_scene_group_root(struct view *view);
 struct view *wex_scene_native(struct wex_scene *scene);
 bool wex_scene_matches(struct wex_scene *scene, const struct wlr_box *client);
+bool wex_scene_is_resizing(struct wex_scene *scene);
+void wex_scene_before_apply_geometry(struct view *view,
+	int old_width, int old_height, int new_width, int new_height);
 bool wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client);
 void wex_window_drop_scene(struct wex_window *frame);
 void wex_scene_view_minimized(struct view *view, bool minimized);

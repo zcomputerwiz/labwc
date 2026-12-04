@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include <assert.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -135,6 +136,26 @@ wex_window_drop_scene(struct wex_window *frame)
 		WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
 }
 
+static uint32_t
+foreign_geometry_scale(struct view *view)
+{
+	struct output *output = NULL;
+	if (view->wex_foreign_frame && view->wex_foreign_frame->scene &&
+			view->wex_foreign_frame->view &&
+			output_is_usable(view->wex_foreign_frame->view->output)) {
+		output = view->wex_foreign_frame->view->output;
+	} else if (output_is_usable(view->output)) {
+		output = view->output;
+	} else {
+		output = output_nearest_to(view->server,
+			view->current.x + view->current.width / 2,
+			view->current.y + view->current.height / 2);
+	}
+	float scale = (output && output->wlr_output && output->wlr_output->scale > 0.0f)
+		? output->wlr_output->scale : 1.0f;
+	return (uint32_t)lround(scale * 120.0);
+}
+
 static void
 foreign_send_snapshot(struct wex_foreign_window *foreign)
 {
@@ -151,6 +172,10 @@ foreign_send_snapshot(struct wex_foreign_window *foreign)
 		mode = WEX_FOREIGN_WINDOW_V1_DECORATION_SERVER;
 	}
 	struct view_size_hints hints = view_get_size_hints(view);
+	if (wl_resource_get_version(foreign->resource) >= 18) {
+		wex_foreign_window_v1_send_geometry_source(foreign->resource,
+			view->wex_geometry_serial, foreign_geometry_scale(view));
+	}
 	wex_foreign_window_v1_send_geometry(foreign->resource,
 		view->current.x, view->current.y, view->current.width,
 		view->current.height);
@@ -176,8 +201,8 @@ foreign_constraints_committed(struct wl_listener *listener, void *data)
 	}
 }
 
-void
-wex_foreign_window_update(struct view *view)
+static void
+wex_foreign_window_update_min_version(struct view *view, int min_version)
 {
 	struct wex_window_manager *manager = view->server->wex_window_manager;
 	if (!manager) {
@@ -185,10 +210,17 @@ wex_foreign_window_update(struct view *view)
 	}
 	struct wex_foreign_window *foreign;
 	wl_list_for_each(foreign, &manager->foreign_windows, link) {
-		if (foreign->view == view) {
+		if (foreign->view == view &&
+				wl_resource_get_version(foreign->resource) >= min_version) {
 			foreign_send_snapshot(foreign);
 		}
 	}
+}
+
+void
+wex_foreign_window_update(struct view *view)
+{
+	wex_foreign_window_update_min_version(view, 1);
 }
 
 static void
@@ -265,10 +297,12 @@ handle_manager_get_foreign(struct wl_client *client,
 	}
 	struct wex_foreign_window *foreign = znew(*foreign);
 	foreign->manager = manager;
+	uint32_t manager_version = wl_resource_get_version(resource);
 	foreign->resource = wl_resource_create(client,
 		&wex_foreign_window_v1_interface,
-		wl_resource_get_version(resource) >= 9 ? 9 :
-		wl_resource_get_version(resource) >= 4 ? 4 : 1, id);
+		manager_version >= 18 ? 18 :
+		manager_version >= 9 ? 9 :
+		manager_version >= 4 ? 4 : 1, id);
 	if (!foreign->resource) {
 		free(foreign);
 		wl_client_post_no_memory(client);
@@ -1147,22 +1181,38 @@ unavailable:
 }
 
 static void
-handle_wex_window_commit_foreign(struct wl_client *client, struct wl_resource *resource,
-		int32_t x, int32_t y, int32_t width, int32_t height)
+commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
+		uint32_t serial, bool has_serial, const struct wlr_box *rect)
 {
-	struct wex_window *frame = wl_resource_get_user_data(resource);
-	struct wlr_box rect = {x, y, width, height};
+	bool created = false;
 	if (frame->foreign && frame->foreign->view && !frame->scene) {
-		frame->scene = wex_scene_create(frame, frame->foreign->view, &rect);
+		frame->scene = wex_scene_create(frame, frame->foreign->view, rect,
+			has_serial ? serial : 0);
 		if (frame->scene) {
+			created = true;
 			frame->effects_valid = false;
 			wex_scene_view_moved(frame->view);
 			wex_foreign_window_update(frame->foreign->view);
 		}
 	}
-	wex_window_v1_send_foreign_group(resource, frame->scene && wex_scene_matches(frame->scene, &rect) ?
+	bool active = frame->scene && wex_scene_matches(frame->scene, rect);
+	if (active && !created && has_serial && !wex_scene_is_resizing(frame->scene)) {
+		struct view *native = wex_scene_native(frame->scene);
+		native->wex_geometry_serial = serial;
+		wex_foreign_window_update_min_version(native, 18);
+	}
+	wex_window_v1_send_foreign_group(resource, active ?
 		WEX_WINDOW_V1_GROUP_STATUS_ACTIVE : WEX_WINDOW_V1_GROUP_STATUS_NOT_READY);
 	wex_window_send_foreign_focus(frame);
+}
+
+static void
+handle_wex_window_commit_foreign(struct wl_client *client, struct wl_resource *resource,
+		int32_t x, int32_t y, int32_t width, int32_t height)
+{
+	struct wex_window *frame = wl_resource_get_user_data(resource);
+	struct wlr_box rect = {x, y, width, height};
+	commit_foreign_internal(frame, resource, 0, false, &rect);
 }
 
 static void
@@ -1204,7 +1254,7 @@ handle_wex_window_configure_foreign(struct wl_client *client, struct wl_resource
 	struct wex_window *frame = wl_resource_get_user_data(resource);
 	struct wlr_box rect = {x, y, width, height};
 	if (wex_scene_reconfigure(frame, serial, &rect)) return;
-	handle_wex_window_commit_foreign(client, resource, x, y, width, height);
+	commit_foreign_internal(frame, resource, serial, true, &rect);
 	wex_window_v1_send_configured_foreign(resource, serial,
 		frame->scene && wex_scene_matches(frame->scene, &rect) ?
 		WEX_WINDOW_V1_GROUP_STATUS_ACTIVE : WEX_WINDOW_V1_GROUP_STATUS_NOT_READY);
@@ -3299,7 +3349,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 17, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 18, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

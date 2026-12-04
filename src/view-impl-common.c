@@ -5,6 +5,7 @@
 #include "common/list.h"
 #include "foreign-toplevel.h"
 #include "labwc.h"
+#include "protocols/wex-window.h"
 #include "view.h"
 #include "view-impl-common.h"
 #include "window-rules.h"
@@ -122,6 +123,7 @@ view_impl_apply_geometry(struct view *view, int w, int h)
 	current->height = h;
 
 	if (!wlr_box_equal(current, &old)) {
+		wex_scene_before_apply_geometry(view, old.width, old.height, w, h);
 		view_moved(view);
 	}
 }

@@ -372,7 +372,8 @@ native_committed(struct wl_listener *listener, void *data)
 }
 
 struct wex_scene *
-wex_scene_create(struct wex_window *frame, struct view *native, const struct wlr_box *client)
+wex_scene_create(struct wex_window *frame, struct view *native,
+		const struct wlr_box *client, uint32_t configure_serial)
 {
 	struct view *view = frame->view;
 	if (!view || !view->mapped || !native->mapped || !view->surface || !native->surface
@@ -449,6 +450,7 @@ wex_scene_create(struct wex_window *frame, struct view *native, const struct wlr
 	 * to a shell, even though the following snapshot reports SERVER again.
 	 * All allocations/listeners are ready and no fallible operation remains. */
 	frame->scene = scene;
+	native->wex_geometry_serial = configure_serial;
 	view_set_ssd_mode(native, LAB_SSD_MODE_NONE);
 	wlr_scene_node_reparent(&native->scene_tree->node, view->scene_tree);
 	struct wlr_box geometry = {0};
@@ -467,6 +469,7 @@ wex_scene_destroy(struct wex_scene *scene)
 	wl_list_remove(&scene->focus_change.link);
 	wl_list_remove(&scene->native_commit.link);
 	struct view *native = scene->native;
+	native->wex_geometry_serial = 0;
 	struct wlr_scene_tree *parent = scene->restore_parent;
 	if (!parent) parent = native->server->workspaces.current->tree;
 	/* While grouped the native view sits under the frame, at the frame's client origin; the view's own x and y keep the
@@ -511,6 +514,50 @@ bool
 wex_scene_matches(struct wex_scene *scene, const struct wlr_box *client)
 {
 	return wlr_box_equal(&scene->client, client);
+}
+bool
+wex_scene_is_resizing(struct wex_scene *scene)
+{
+	return scene && scene->resize != NULL;
+}
+void
+wex_scene_before_apply_geometry(struct view *view,
+		int old_width, int old_height, int new_width, int new_height)
+{
+	struct wex_scene *scene = view->wex_foreign_frame
+		? view->wex_foreign_frame->scene : NULL;
+	if (!scene) {
+		view->wex_geometry_serial = 0;
+		return;
+	}
+	if (scene->resize) {
+		struct resize_transaction *resize = scene->resize;
+		if (!resize->automatic) {
+			view->wex_geometry_serial = 0;
+			return;
+		}
+		struct wlr_xdg_surface *xdg = view->surface
+			? wlr_xdg_surface_try_from_wlr_surface(view->surface) : NULL;
+		if (xdg) {
+			if (resize->acknowledged &&
+					(int32_t)(xdg->current.configure_serial - resize->configure_serial) >= 0) {
+				view->wex_geometry_serial = resize->group_serial;
+			} else if (new_width != old_width || new_height != old_height) {
+				view->wex_geometry_serial = 0;
+			}
+		} else {
+			if (new_width == resize->requested.width &&
+					new_height == resize->requested.height) {
+				view->wex_geometry_serial = resize->group_serial;
+			} else if (new_width != old_width || new_height != old_height) {
+				view->wex_geometry_serial = 0;
+			}
+		}
+		return;
+	}
+	if (new_width != old_width || new_height != old_height) {
+		view->wex_geometry_serial = 0;
+	}
 }
 bool
 wex_scene_server_decorated(struct wex_scene *scene)
@@ -909,6 +956,7 @@ reconfigure_commit(struct wex_scene *scene)
 	scene->laid_out_maximized = scene->frame->view->maximized;
 	keep_clear(scene);
 	scene->scale = scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
+	scene->native->wex_geometry_serial = resize->group_serial;
 	resize_finish(scene, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE);
 	apply_ring(scene);
 	wex_scene_view_moved(scene->frame->view);
@@ -1050,6 +1098,7 @@ wex_scene_commit_resize(struct wex_window *frame, uint32_t serial, const struct 
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
 	keep_clear(scene);
+	scene->native->wex_geometry_serial = 0;
 	/* Nothing is presented between these node updates: both surface commits
 	 * were processed, then the old retained roots are released in this dispatch. */
 	resize_finish(scene, stage);
