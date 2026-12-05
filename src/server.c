@@ -35,6 +35,12 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 	return orig(fd, handle, flags, prime_fd);
 }
 #endif
+#include <drm.h>
+#include <errno.h>
+#include <sys/ioctl.h>
+#include <wlr/render/dmabuf.h>
+#include <wlr/render/wlr_texture.h>
+#include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include "protocols/xx-zones.h"
 #include "protocols/wex-window.h"
 #include "protocols/pointer-warp.h"
@@ -508,6 +514,67 @@ handle_renderer_lost(struct wl_listener *listener, void *data)
 	wlr_renderer_destroy(old_renderer);
 }
 
+static int
+drm_ioctl_retry(int fd, unsigned long request, void *arg)
+{
+	int ret;
+	do {
+		ret = ioctl(fd, request, arg);
+	} while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+	return ret;
+}
+
+static bool
+check_dmabuf_with_renderer(struct server *server, struct wlr_dmabuf_attributes *attribs)
+{
+	struct wlr_texture *texture = wlr_texture_from_dmabuf(server->renderer, attribs);
+	if (!texture) {
+		return false;
+	}
+	wlr_texture_destroy(texture);
+	return true;
+}
+
+/*
+ * BGFX-4: wlroots 0.18 checks a client DMA-BUF by a PRIME import on the main
+ * device and a GEM_CLOSE of the handle, and refuses the buffer when the close
+ * fails. vmwgfx (VirtualBox VMSVGA, VMware) fails that close with EINVAL, so
+ * every client DMA-BUF was refused (create_immed then killed the client). This
+ * is the same check, but once a close fails, buffers are checked by importing
+ * them into the renderer, which is what drawing them needs; the renderer's
+ * driver releases what it imports. The one handle whose close failed stays
+ * open until the compositor exits.
+ */
+static bool
+handle_check_dmabuf(struct wlr_dmabuf_attributes *attribs, void *data)
+{
+	struct server *server = data;
+	static bool close_fails;
+
+	if (close_fails) {
+		return check_dmabuf_with_renderer(server, attribs);
+	}
+	int drm_fd = server->linux_dmabuf->main_device_fd;
+	if (drm_fd < 0) {
+		return true;
+	}
+	for (int i = 0; i < attribs->n_planes; i++) {
+		struct drm_prime_handle prime = { .fd = attribs->fd[i] };
+		if (drm_ioctl_retry(drm_fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) != 0) {
+			wlr_log_errno(WLR_DEBUG, "Failed to import DMA-BUF FD");
+			return false;
+		}
+		struct drm_gem_close gem_close = { .handle = prime.handle };
+		if (drm_ioctl_retry(drm_fd, DRM_IOCTL_GEM_CLOSE, &gem_close) != 0) {
+			wlr_log_errno(WLR_INFO, "Closing an imported DMA-BUF handle failed"
+				" (vmwgfx); checking client DMA-BUFs by a renderer import from now on");
+			close_fails = true;
+			return check_dmabuf_with_renderer(server, attribs);
+		}
+	}
+	return true;
+}
+
 void
 server_init(struct server *server)
 {
@@ -628,6 +695,10 @@ server_init(struct server *server)
 			server->wl_display,
 			LAB_WLR_LINUX_DMABUF_VERSION,
 			server->renderer);
+		if (server->linux_dmabuf) {
+			wlr_linux_dmabuf_v1_set_check_dmabuf_callback(
+				server->linux_dmabuf, handle_check_dmabuf, server);
+		}
 	} else {
 		wlr_log(WLR_DEBUG, "unable to initialize dmabuf");
 	}
