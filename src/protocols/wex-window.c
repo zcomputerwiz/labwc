@@ -95,6 +95,17 @@ struct wex_foreign_window {
 	char controller_handle[33];
 };
 
+/* no adoption pending any more (a group was created, Wine detached, the association or the window ended) */
+static void
+adopt_clear(struct wex_window *frame)
+{
+	frame->adopt_pending = false;
+	if (frame->adopt_timer) {
+		wl_event_source_remove(frame->adopt_timer);
+		frame->adopt_timer = NULL;
+	}
+}
+
 static void
 release_foreign_association(struct wex_window *frame, bool notify)
 {
@@ -118,7 +129,7 @@ release_foreign_association(struct wex_window *frame, bool notify)
 	}
 	foreign->frame = NULL;
 	frame->foreign = NULL;
-	frame->adopt_pending = false;
+	adopt_clear(frame);
 	if (notify && frame->view) {
 		wex_window_v1_send_foreign_association(frame->resource,
 			WEX_WINDOW_V1_ASSOCIATION_STATUS_UNBOUND);
@@ -144,6 +155,23 @@ wex_window_drop_scene(struct wex_window *frame)
  * frame stayed hidden (its proxy is disabled until a group holds) and the native stood alone (B234), or stayed at the
  * other scale's place (the 779,456 family). Configure the native to the frame's newest client box, placed in the
  * current scale as wex_scene_reconfigure places it; its answer retries the group (adopt_retry). */
+/* A native that does not answer the configure in 2 s (the transaction's bound) stands alone: the group is not adopted
+ * again until Wine commits it anew, and Wine is told (DETACHED). Unbounded, only Wine's next request ended the wait. */
+static int
+adopt_timeout(void *data)
+{
+	struct wex_window *frame = data;
+	if (frame->adopt_pending && !frame->scene) {
+		wlr_log(WLR_ERROR, "wex: native did not answer its frame's client box in 2 s; it stands alone");
+		adopt_clear(frame);
+		if (frame->view) {
+			wex_window_v1_send_foreign_group(frame->resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
+			wex_window_send_foreign_focus(frame);
+		}
+	}
+	return 0;
+}
+
 static void
 adopt_converge(struct wex_window *frame)
 {
@@ -161,6 +189,10 @@ adopt_converge(struct wex_window *frame)
 	frame->adopt_configure_serial = xdg && xdg->toplevel ?
 		wlr_xdg_toplevel_set_size(xdg->toplevel, target.width, target.height) : 0;
 	view_move_resize(native, target);
+	if (!frame->adopt_timer)
+		frame->adopt_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+			frame->manager->server->wl_display), adopt_timeout, frame);
+	if (frame->adopt_timer) wl_event_source_timer_update(frame->adopt_timer, 2000);
 	wlr_log(WLR_INFO, "wex: native configured to its frame's client box %d,%d %dx%d to adopt the group again",
 		target.x, target.y, target.width, target.height);
 }
@@ -199,19 +231,27 @@ adopt_retry(struct wex_window *frame)
 		return;
 	struct wlr_box rect = frame->adopt_rect;
 	int width = native->current.width, height = native->current.height;
-	/* A maximized frame's client box is the output's: the native takes it (wex_scene_create then needs the exact size),
-	 * the frame never follows the native's own (a maximized frame shrunk to a terminal's restored size otherwise). */
-	if (frame->view->maximized != VIEW_AXIS_BOTH) {
-		if (width > 0 && width <= frame->view->surface->current.width - rect.x) rect.width = width;
-		if (height > 0 && height <= frame->view->surface->current.height - rect.y) rect.height = height;
-	}
+	/* A maximized frame's client box is the output's: the native was asked for it, and one that rounds (whole cells)
+	 * stays inside it, with no foreign update, so the frame stays at the output's size (insisting on the exact size
+	 * left the frame hidden, B234's shape). Elsewhere the frame follows the size the native chose. */
+	bool maximized = frame->view->maximized == VIEW_AXIS_BOTH;
+	/* Only an answer within the box: a larger size answers another configure (labwc's own maximize, a transaction's
+	 * request racing the adoption), and adopting it made the shell's frame follow a size nobody asked for (a frame
+	 * being maximized was taken for a restored one, then restored to the maximized size). Wait for the answer to the
+	 * box, or for the bound. */
+	if (width <= 0 || height <= 0 || width > rect.width || height > rect.height ||
+			width > frame->view->surface->current.width - rect.x ||
+			height > frame->view->surface->current.height - rect.y)
+		return;
+	rect.width = width;
+	rect.height = height;
 	frame->scene = wex_scene_create(frame, native, &rect, frame->adopt_has_serial ? frame->adopt_serial : 0);
 	if (!frame->scene) return;
-	frame->adopt_pending = false;
+	adopt_clear(frame);
 	frame->effects_valid = false;
 	wlr_log(WLR_ERROR, "wex: hosted group adopted again, client %d,%d %dx%d", rect.x, rect.y, rect.width, rect.height);
 	wex_scene_view_moved(frame->view);
-	wex_foreign_window_update(native);
+	if (!maximized) wex_foreign_window_update(native);
 	wex_window_v1_send_foreign_group(frame->resource, WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
 	wex_window_send_foreign_focus(frame);
 }
@@ -1365,7 +1405,7 @@ commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
 			has_serial ? serial : 0);
 		if (frame->scene) {
 			created = true;
-			frame->adopt_pending = false;
+			adopt_clear(frame);
 			frame->effects_valid = false;
 			wex_scene_view_moved(frame->view);
 			wex_foreign_window_update(frame->foreign->view);
@@ -1422,7 +1462,7 @@ static void
 handle_wex_window_uncommit_foreign(struct wl_client *client, struct wl_resource *resource, uint32_t serial)
 {
 	struct wex_window *frame = wl_resource_get_user_data(resource);
-	frame->adopt_pending = false;   /* Wine's own detach: no adoption follows */
+	adopt_clear(frame);   /* Wine's own detach: no adoption follows */
 	if (frame->scene) wex_window_drop_scene(frame);
 	else {
 		wex_window_v1_send_foreign_group(resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
@@ -2387,6 +2427,7 @@ static void
 handle_window_surface_commit(struct wl_listener *listener, void *data)
 {
 	struct wex_window *win = wl_container_of(listener, win, surface_commit);
+	adopt_retry(win);   /* the native may have answered before the frame reached its new size (BINT-3) */
 	wex_window_update_effects(win);
 	if (win->view && win->view->scene_tree) {
 		wex_window_manager_apply_surface_effects_tree(
@@ -3450,6 +3491,7 @@ wex_window_resource_destroy(struct wl_resource *resource)
 		drop_render_children(win);
 		wex_window_drop_thumbnails(win);
 		release_foreign_association(win, false);
+		adopt_clear(win);
 		if (win->view) {
 			win->view->wex_window = NULL;
 		}
@@ -3585,6 +3627,7 @@ wex_window_manager_finish(struct server *server)
 		if (win->view) {
 			win->view->wex_window = NULL;
 		}
+		adopt_clear(win);
 		drop_corner_pieces(win);
 		drop_effects(win);
 		wl_list_remove(&win->link);

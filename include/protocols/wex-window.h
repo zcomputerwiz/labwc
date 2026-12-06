@@ -119,6 +119,7 @@ struct wex_window {
 	bool adopt_pending, adopt_has_serial;
 	uint32_t adopt_serial, adopt_configure_serial;   /* the group's serial; the native's xdg configure to wait for */
 	struct wlr_box adopt_rect;
+	struct wl_event_source *adopt_timer;   /* the bound for a native that never answers the configure (2 s) */
 };
 
 void wex_window_update_effects(struct wex_window *win);

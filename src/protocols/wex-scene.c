@@ -69,6 +69,7 @@ struct wex_scene {
 	uint64_t keep_since;   /* msec of the first native commit that found the frame's state changed since `client` (0: none) */
 	struct wl_event_source *keep_timer;   /* safety cap timer for the kept group: fires 2 s after the first such commit (NULL: none) */
 	struct resize_transaction *resize;
+	struct wlr_box asked;   /* the maximized client box the native was last asked for (scene_take_native_size) */
 };
 
 static void resize_rollback(struct wex_scene *scene);
@@ -316,11 +317,17 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 	 * expect an impossible frame (1716x1036 for a maximized 1288x778, or a negative size) and time out or worse. */
 	int right = scene->frame_width ? scene->frame_width - scene->client.x - scene->client.width : -1;
 	int bottom = scene->frame_height ? scene->frame_height - scene->client.y - scene->client.height : -1;
-	if (scene->frame->view->maximized == VIEW_AXIS_BOTH) {
-		/* A maximized frame's client box is the output's: the box stays and the native is asked for it (again); the
-		 * frame never follows the native's own size (a maximized frame shrank to a terminal's restored size). */
+	if (scene->frame->view->maximized == VIEW_AXIS_BOTH && scene->laid_out_maximized == VIEW_AXIS_BOTH) {
+		/* A maximized frame's client box (one laid out for the maximized state; the safety cap's box is the old
+		 * state's, so that one takes the native's size below) is the output's: the box stays and the native is asked
+		 * for it, once per box;
+		 * the frame never follows the native's own size (a maximized frame shrank to a terminal's restored size), and
+		 * no foreign update tells the shell otherwise. A native that answers with a size of its own (rounding) stays
+		 * inside the unchanged box. Asking again on every commit looped: labwc's xdg commit handler resets
+		 * view->pending to view->current after an acknowledged commit, so pending never showed the request. */
 		struct view *native = scene->native;
-		if (native->pending.width != scene->client.width || native->pending.height != scene->client.height) {
+		if (!wlr_box_equal(&scene->asked, &scene->client)) {
+			scene->asked = scene->client;
 			struct wlr_box geometry = {0};
 			wlr_xdg_surface_get_geometry(xdg_surface_from_view(scene->frame->view), &geometry);
 			view_move_resize(native, (struct wlr_box){
@@ -1045,7 +1052,14 @@ reconfigure_commit(struct wex_scene *scene)
 	 * A larger answer than the request is accepted on purpose, within the 32768 sanity limit: a client that commits more
 	 * (its own minimum size) pushes the frame beyond what Wine asked for, and the frame follows, as a Windows window honours
 	 * WM_GETMINMAXINFO. The count of adjustments starts at 0 in every transaction (resize_begin allocates it zeroed). */
-	if (scene->native->current.width != client->width || scene->native->current.height != client->height) {
+	/* A maximized frame never follows: its box is the output's and Wine's maximized frame does not change size. A native
+	 * that answers it smaller (rounding to whole cells) stays inside the box; asking the frame to shrink to it ended every
+	 * such transaction in its timeout (BINT-3, a native rounding to 7 px). */
+	bool maximized = scene->frame->view->maximized == VIEW_AXIS_BOTH;
+	bool inside = scene->native->current.width > 0 && scene->native->current.height > 0 &&
+		scene->native->current.width <= client->width && scene->native->current.height <= client->height;
+	if ((scene->native->current.width != client->width || scene->native->current.height != client->height) &&
+			!(maximized && inside)) {
 		int width = scene->native->current.width, height = scene->native->current.height;
 		if (resize->adjustments >= 2 || width <= 0 || height <= 0 || width > 32768 || height > 32768) return;
 		client->width = resize->requested.width = width;
@@ -1067,9 +1081,10 @@ reconfigure_commit(struct wex_scene *scene)
 			abs(surface->current.height - resize->frame_height) > resize->extent_tolerance ||
 			client->width > surface->current.width - client->x ||
 			client->height > surface->current.height - client->y ||
-			scene->native->current.width != client->width ||
-			scene->native->current.height != client->height) return;
+			((scene->native->current.width != client->width ||
+			  scene->native->current.height != client->height) && !(maximized && inside))) return;
 	scene->client = *client;
+	if (maximized) scene->asked = *client;   /* the transaction asked the native for this box already */
 	scene->laid_out_maximized = scene->frame->view->maximized;
 	keep_clear(scene);
 	scene->scale = scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
@@ -1130,9 +1145,12 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	/* Test hook (WineExplorer scripts/wexbuild-root/wayland-group-drop-cases.sh, BINT-3): WEX_TEST_DROP_GROUP=N drops the
 	 * group the compositor's way while the Nth layout transaction runs, as its timeout or a size mismatch would, so the
 	 * recovery can be checked at every step of a case instead of by chance. Unset: nothing happens. */
-	static int test_transactions;
-	const char *test_drop = getenv("WEX_TEST_DROP_GROUP");
-	if (test_drop && atoi(test_drop) == ++test_transactions) {
+	static int test_transactions, test_drop = -1;
+	if (test_drop < 0) {
+		const char *value = getenv("WEX_TEST_DROP_GROUP");
+		test_drop = value ? atoi(value) : 0;
+	}
+	if (test_drop > 0 && test_drop == ++test_transactions) {
 		wlr_log(WLR_ERROR, "wex: test hook: dropping the hosted group at layout transaction %d", test_transactions);
 		wex_window_drop_scene_recover(frame);
 		return true;
