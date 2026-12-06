@@ -1411,11 +1411,29 @@ commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
 			wex_foreign_window_update(frame->foreign->view);
 		}
 	}
+	struct view *own = frame->foreign ? frame->foreign->view : NULL;
 	if (!frame->scene && frame->adopt_pending) {
 		/* a newer client box while the group is to be adopted again: the native is configured to that one */
 		frame->adopt_rect = *rect;
 		frame->adopt_serial = serial;
 		frame->adopt_has_serial = has_serial;
+		adopt_converge(frame);
+	} else if (!frame->scene && own && own->mapped && own->surface && own->surface->buffer &&
+			own->ssd_preference != LAB_SSD_PREF_CLIENT) {
+		/* BINT-5: the first group, when the native is not at the frame's client box. A native that answers its first
+		 * placement with a size of its own (a terminal rounding to whole cells) never matched the box, so the group
+		 * was never created; under WINE_EXPERIMENTAL=waylanddpi its size came as a change of its own (serial 0) that
+		 * the shell does not follow while its request is unanswered, and the shell gave up after its retries (the
+		 * native stood alone). Adopt the group as a dropped one is adopted again (BINT-3): the native is configured
+		 * to the box, an answer within it creates the group with the native's size, tagged as the answer to this
+		 * request, and the shell's frame follows that answer. */
+		frame->adopt_pending = true;
+		frame->adopt_rect = *rect;
+		frame->adopt_serial = serial;
+		frame->adopt_has_serial = has_serial;
+		frame->adopt_configure_serial = 0;
+		wlr_log(WLR_ERROR, "wex: native %dx%d not at its frame's first client box %dx%d; adopting the group",
+			own->current.width, own->current.height, rect->width, rect->height);
 		adopt_converge(frame);
 	}
 	bool active = frame->scene && wex_scene_matches(frame->scene, rect);

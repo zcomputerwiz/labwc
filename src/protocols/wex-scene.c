@@ -70,6 +70,7 @@ struct wex_scene {
 	struct wl_event_source *keep_timer;   /* safety cap timer for the kept group: fires 2 s after the first such commit (NULL: none) */
 	struct resize_transaction *resize;
 	struct wlr_box asked;   /* the maximized client box the native was last asked for (scene_take_native_size) */
+	int kept_width, kept_height;   /* the native's size the group was last kept with inside `asked` */
 };
 
 static void resize_rollback(struct wex_scene *scene);
@@ -326,6 +327,10 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 		 * inside the unchanged box. Asking again on every commit looped: labwc's xdg commit handler resets
 		 * view->pending to view->current after an acknowledged commit, so pending never showed the request. */
 		struct view *native = scene->native;
+		/* The same answer to the same box again (every commit of a rounding native): nothing to redo. */
+		if (scale <= 0 && wlr_box_equal(&scene->asked, &scene->client) &&
+				width == scene->kept_width && height == scene->kept_height)
+			return true;
 		if (!wlr_box_equal(&scene->asked, &scene->client)) {
 			scene->asked = scene->client;
 			struct wlr_box geometry = {0};
@@ -346,6 +351,8 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 			scene->frame_width = scene->client.x + scene->client.width + right;
 			scene->frame_height = scene->client.y + scene->client.height + bottom;
 		}
+		scene->kept_width = width;
+		scene->kept_height = height;
 		wex_scene_view_moved(scene->frame->view);
 		return true;
 	}
@@ -1149,6 +1156,7 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	if (test_drop < 0) {
 		const char *value = getenv("WEX_TEST_DROP_GROUP");
 		test_drop = value ? atoi(value) : 0;
+		if (test_drop < 0) test_drop = 0;   /* a negative value would read the variable again on every transaction */
 	}
 	if (test_drop > 0 && test_drop == ++test_transactions) {
 		wlr_log(WLR_ERROR, "wex: test hook: dropping the hosted group at layout transaction %d", test_transactions);
