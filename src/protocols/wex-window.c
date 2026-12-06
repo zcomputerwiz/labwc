@@ -219,8 +219,10 @@ wex_window_drop_scene_recover(struct wex_window *frame)
 	wex_scene_latest_client(scene, &client, &serial, &has_serial);
 	wlr_log(WLR_ERROR, "wex: hosted group dropped by the compositor; adopting it again at %d,%d %dx%d",
 		client.x, client.y, client.width, client.height);
-	wex_window_drop_scene(frame);
+	/* pending before the drop: wex_scene_destroy gives the native its decorations and place back, and the geometry
+	 * that reports is the hosted position with the group's last size, not an answer (BINT-6) */
 	frame->adopt_pending = true;
+	wex_window_drop_scene(frame);
 	frame->adopt_rect = client;
 	frame->adopt_serial = serial;
 	frame->adopt_has_serial = has_serial;
