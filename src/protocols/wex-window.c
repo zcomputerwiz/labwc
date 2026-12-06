@@ -106,6 +106,17 @@ adopt_clear(struct wex_window *frame)
 	}
 }
 
+/* An adoption that ends without a group (its bound, Wine's own detach): the native's geometry, withheld while it was
+ * pending (BINT-6), is reported now, before the group's status. */
+static void
+adopt_end(struct wex_window *frame)
+{
+	bool was_pending = frame->adopt_pending;
+	adopt_clear(frame);
+	if (was_pending && !frame->scene && frame->foreign && frame->foreign->view)
+		wex_foreign_window_update(frame->foreign->view);
+}
+
 static void
 release_foreign_association(struct wex_window *frame, bool notify)
 {
@@ -163,7 +174,7 @@ adopt_timeout(void *data)
 	struct wex_window *frame = data;
 	if (frame->adopt_pending && !frame->scene) {
 		wlr_log(WLR_ERROR, "wex: native did not answer its frame's client box in 2 s; it stands alone");
-		adopt_clear(frame);
+		adopt_end(frame);
 		if (frame->view) {
 			wex_window_v1_send_foreign_group(frame->resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
 			wex_window_send_foreign_focus(frame);
@@ -327,6 +338,14 @@ wex_foreign_window_update_min_version(struct view *view, int min_version)
 {
 	struct wex_window_manager *manager = view->server->wex_window_manager;
 	if (!manager) {
+		return;
+	}
+	/* BINT-6: while a group is being adopted (BINT-3, BINT-5) the native has been moved to its frame's client box but
+	 * not yet answered the configure, so its rectangle is the box's position with its old size, a geometry nobody asked
+	 * for. A shell whose request has waited out its bound (2 s, the same as a layout transaction's) took that rectangle
+	 * for the native's answer and resized a restored frame to the maximized size. The geometry is reported when the
+	 * adoption ends: with the group (adopt_retry, the commit that creates it) or without it (adopt_end). */
+	if (view->wex_foreign_frame && view->wex_foreign_frame->adopt_pending && !view->wex_foreign_frame->scene) {
 		return;
 	}
 	struct wex_foreign_window *foreign;
@@ -1480,7 +1499,7 @@ static void
 handle_wex_window_uncommit_foreign(struct wl_client *client, struct wl_resource *resource, uint32_t serial)
 {
 	struct wex_window *frame = wl_resource_get_user_data(resource);
-	adopt_clear(frame);   /* Wine's own detach: no adoption follows */
+	adopt_end(frame);   /* Wine's own detach: no adoption follows */
 	if (frame->scene) wex_window_drop_scene(frame);
 	else {
 		wex_window_v1_send_foreign_group(resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
