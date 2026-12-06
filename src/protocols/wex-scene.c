@@ -1127,6 +1127,16 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 		frame->view->pending.y + client->y - geometry.y,
 		client->width, client->height};
 	resize_configure(scene, WEX_WINDOW_V1_RESIZE_STAGE_ACCEPTED);
+	/* Test hook (WineExplorer scripts/wexbuild-root/wayland-group-drop-cases.sh, BINT-3): WEX_TEST_DROP_GROUP=N drops the
+	 * group the compositor's way while the Nth layout transaction runs, as its timeout or a size mismatch would, so the
+	 * recovery can be checked at every step of a case instead of by chance. Unset: nothing happens. */
+	static int test_transactions;
+	const char *test_drop = getenv("WEX_TEST_DROP_GROUP");
+	if (test_drop && atoi(test_drop) == ++test_transactions) {
+		wlr_log(WLR_ERROR, "wex: test hook: dropping the hosted group at layout transaction %d", test_transactions);
+		wex_window_drop_scene_recover(frame);
+		return true;
+	}
 	/* A frame already at the size this layout implies (a maximized frame across a scale change back to the scale its
 	 * buffer has) commits nothing new: waiting for its commit ended the transaction in its timeout, every time. */
 	if (frame->view->surface && frame->view->surface->buffer &&
