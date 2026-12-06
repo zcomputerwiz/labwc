@@ -40,6 +40,7 @@ struct resize_transaction {
 	int frame_width, frame_height;
 	int frame_right, frame_bottom;   /* the frame's extent right of and below the client (automatic transactions) */
 	unsigned adjustments;            /* the client size taken over from the native client's own commit */
+	float scale;                     /* the output scale the requested layout is for (automatic transactions) */
 	int frame_x, frame_y, frame_content_x, frame_content_y;
 	int native_content_x, native_content_y;
 	int native_x, native_y;
@@ -75,6 +76,7 @@ static void resize_native_committed(struct wex_scene *scene);
 static void resize_hold(struct wex_scene *scene);
 static void resize_finish(struct wex_scene *scene, uint32_t stage);
 static void reconfigure_commit(struct wex_scene *scene);
+static bool scene_take_native_size(struct wex_scene *scene, float scale, const char *why);
 
 static struct wlr_scene_buffer *
 find_surface_buffer(struct wlr_scene_node *node, struct wlr_surface *surface)
@@ -237,8 +239,9 @@ frame_committed(struct wl_listener *listener, void *data)
 	}
 	if (!surface->buffer || scene->client.width > surface->current.width - scene->client.x
 			|| scene->client.height > surface->current.height - scene->client.y) {
-		if (surface->buffer) wex_window_drop_scene_recover(scene->frame);
-		else wex_window_drop_scene(scene->frame);
+		if (!surface->buffer) wex_window_drop_scene(scene->frame);
+		else if (!scene_take_native_size(scene, 0, "the frame is smaller than the client box"))
+			wex_window_drop_scene_recover(scene->frame);
 		return;
 	}
 	apply_ring(scene);
@@ -295,15 +298,80 @@ keep_clear(struct wex_scene *scene)
 	if (scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 0);
 }
 
+/* BINT-3: the group is kept with the size the native client chose instead of being dropped (sway keeps a mismatching
+ * answer and clips it; a drop hid the frame and could leave the native at another scale's place). The client box keeps
+ * its top left and takes the native's size, clipped to the frame's area right of and below that point; the foreign
+ * window's update tells the shell, whose frame follows the answer as it follows any (the next layout request then
+ * matches). False when nothing of the native fits in the frame: the caller drops the group. */
+static bool
+scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
+{
+	struct wlr_surface *surface = scene->frame->view->surface;
+	int width = scene->native->current.width, height = scene->native->current.height;
+	if (!surface || !surface->buffer || width <= 0 || height <= 0) return false;
+	int room_width = surface->current.width - scene->client.x, room_height = surface->current.height - scene->client.y;
+	if (room_width <= 0 || room_height <= 0) return false;
+	/* The frame's margins around the client box stay what they were: the frame has not answered this layout (it may
+	 * still have another scale's or state's size), and margins read from it (apply_ring) made the next transaction
+	 * expect an impossible frame (1716x1036 for a maximized 1288x778, or a negative size) and time out or worse. */
+	int right = scene->frame_width ? scene->frame_width - scene->client.x - scene->client.width : -1;
+	int bottom = scene->frame_height ? scene->frame_height - scene->client.y - scene->client.height : -1;
+	if (scene->frame->view->maximized == VIEW_AXIS_BOTH) {
+		/* A maximized frame's client box is the output's: the box stays and the native is asked for it (again); the
+		 * frame never follows the native's own size (a maximized frame shrank to a terminal's restored size). */
+		struct view *native = scene->native;
+		if (native->pending.width != scene->client.width || native->pending.height != scene->client.height) {
+			struct wlr_box geometry = {0};
+			wlr_xdg_surface_get_geometry(xdg_surface_from_view(scene->frame->view), &geometry);
+			view_move_resize(native, (struct wlr_box){
+				scene->frame->view->pending.x + scene->client.x - geometry.x,
+				scene->frame->view->pending.y + scene->client.y - geometry.y,
+				scene->client.width, scene->client.height});
+			wlr_log(WLR_ERROR, "wex: hosted group kept, native %dx%d asked for the maximized frame's client box %dx%d (%s)",
+				width, height, scene->client.width, scene->client.height, why);
+		}
+		scene->laid_out_maximized = scene->frame->view->maximized;
+		keep_clear(scene);
+		scene->scale = scale > 0 ? scale :
+			scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
+		apply_ring(scene);
+		if (right >= 0 && bottom >= 0) {
+			scene->frame_width = scene->client.x + scene->client.width + right;
+			scene->frame_height = scene->client.y + scene->client.height + bottom;
+		}
+		wex_scene_view_moved(scene->frame->view);
+		return true;
+	}
+	scene->client.width = width < room_width ? width : room_width;
+	scene->client.height = height < room_height ? height : room_height;
+	wlr_log(WLR_ERROR, "wex: hosted group kept with the native's own size %dx%d, client %d,%d %dx%d (%s)",
+		width, height, scene->client.x, scene->client.y, scene->client.width, scene->client.height, why);
+	scene->laid_out_maximized = scene->frame->view->maximized;
+	keep_clear(scene);
+	/* the scale the layout is for: a timed-out transaction's own (the output may have changed again meanwhile, and the
+	 * next transaction scales the margins from it), else the output's */
+	scene->scale = scale > 0 ? scale :
+		scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
+	apply_ring(scene);
+	if (right >= 0 && bottom >= 0) {
+		scene->frame_width = scene->client.x + scene->client.width + right;
+		scene->frame_height = scene->client.y + scene->client.height + bottom;
+	}
+	wex_scene_view_moved(scene->frame->view);
+	wex_foreign_window_update(scene->native);
+	return true;
+}
+
 static int
 keep_timer_fired(void *data)
 {
 	struct wex_scene *scene = data;
 	if (scene->keep_since && scene->frame->view->maximized != scene->laid_out_maximized) {
 		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
-			"followed; dropping the group (safety cap)");
+			"followed (safety cap)");
 		keep_clear(scene);
-		wex_window_drop_scene_recover(scene->frame);
+		if (!scene_take_native_size(scene, 0, "no layout after a maximized state change"))
+			wex_window_drop_scene_recover(scene->frame);
 	}
 	return 0;
 }
@@ -371,8 +439,9 @@ native_committed(struct wl_listener *listener, void *data)
 		/* only a size of its own is recovered: a lost buffer or a decoration of its own ends the group */
 		bool own_size = native->surface->buffer && view_get_ssd_mode(native) == LAB_SSD_MODE_NONE &&
 			!(native->ssd_preference == LAB_SSD_PREF_CLIENT && scene->restore_decor != LAB_SSD_MODE_NONE);
-		if (own_size) wex_window_drop_scene_recover(scene->frame);
-		else wex_window_drop_scene(scene->frame);
+		if (!own_size) wex_window_drop_scene(scene->frame);
+		else if (!scene_take_native_size(scene, 0, "a size of its own"))
+			wex_window_drop_scene_recover(scene->frame);
 	}
 }
 
@@ -759,12 +828,42 @@ static int
 resize_timeout(void *data)
 {
 	struct wex_scene *scene = data;
-	if (scene->resize->automatic) {
+	if (!scene->resize->automatic && !scene->resize->rollback) {
+		resize_rollback(scene);
+		return 0;
+	}
+	/* The transaction keeps its bound: a native that never answers cannot hold the layout. The layout goes on without
+	 * its answer (the requested box for an automatic one, the original for a rollback) and the group is kept with the
+	 * size the native has (BINT-3); dropping it hid the frame. */
+	struct wlr_surface *frame_surface = scene->frame->view->surface;
+	wlr_log(WLR_ERROR, "wex: layout transaction timed out (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
+		"%dx%d for %dx%d; client %d,%d %dx%d); continuing without the missing answer",
+		scene->resize->acknowledged, scene->resize->ready,
+		scene->native->current.width, scene->native->current.height, scene->resize->frame_seen,
+		frame_surface ? frame_surface->current.width : 0, frame_surface ? frame_surface->current.height : 0,
+		scene->resize->frame_width, scene->resize->frame_height,
+		scene->resize->client.x, scene->resize->client.y, scene->resize->client.width, scene->resize->client.height);
+	bool automatic = scene->resize->automatic;
+	/* The frame did not answer (no commit at the size this layout implies): the group has no consistent frame to keep,
+	 * and a group kept with a frame of another size or state drifted until every later transaction timed out as well
+	 * (forced drop at transaction 7 of wayland-group-drop-cases.sh, waylanddpi). Adopt it again instead (the previous
+	 * commit): that waits for a frame, a box and a native that agree. Only a native that did not answer is kept. */
+	if (frame_surface && (!scene->resize->frame_seen ||
+			abs(frame_surface->current.width - scene->resize->frame_width) > scene->resize->extent_tolerance + 1 ||
+			abs(frame_surface->current.height - scene->resize->frame_height) > scene->resize->extent_tolerance + 1)) {
 		wex_window_drop_scene_recover(scene->frame);
 		return 0;
 	}
-	if (!scene->resize->rollback) resize_rollback(scene);
-	else wex_window_drop_scene_recover(scene->frame);
+	if (automatic) {
+		/* the requested layout, with the frame size it implies (the margins the next transaction scales) */
+		scene->client = scene->resize->client;
+		scene->frame_width = scene->resize->frame_width;
+		scene->frame_height = scene->resize->frame_height;
+	}
+	float layout_scale = automatic ? scene->resize->scale : 0;
+	resize_finish(scene, automatic ? WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE : WEX_WINDOW_V1_RESIZE_STAGE_FAILED);
+	if (!scene_take_native_size(scene, layout_scale, "transaction timeout"))
+		wex_window_drop_scene_recover(scene->frame);
 	return 0;
 }
 
@@ -1003,7 +1102,12 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	int frame_height = scene->frame_height ? scene->frame_height : resize->frame_height;
 	int right = frame_width - scene->client.x - scene->client.width;
 	int bottom = frame_height - scene->client.y - scene->client.height;
+	/* A frame margin is never negative: a frame size recorded while the frame lagged behind its client box (a kept
+	 * group, BINT-3) must not make the frame's configure negative (wlr_xdg_toplevel_set_size asserts) */
+	if (right < 0) right = 0;
+	if (bottom < 0) bottom = 0;
 	resize->automatic = true;
+	resize->scale = scale;
 	resize->group_serial = serial;
 	resize->client = *client;
 	resize->extent_tolerance = scale != scene->scale || scale != (int)scale ? 1 : 0;
@@ -1023,6 +1127,12 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 		frame->view->pending.y + client->y - geometry.y,
 		client->width, client->height};
 	resize_configure(scene, WEX_WINDOW_V1_RESIZE_STAGE_ACCEPTED);
+	/* A frame already at the size this layout implies (a maximized frame across a scale change back to the scale its
+	 * buffer has) commits nothing new: waiting for its commit ended the transaction in its timeout, every time. */
+	if (frame->view->surface && frame->view->surface->buffer &&
+			abs(frame->view->surface->current.width - resize->frame_width) <= resize->extent_tolerance &&
+			abs(frame->view->surface->current.height - resize->frame_height) <= resize->extent_tolerance)
+		resize->frame_seen = true;
 	return true;
 }
 
