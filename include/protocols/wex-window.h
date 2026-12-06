@@ -141,6 +141,9 @@ bool wex_client_is_privileged(const struct wl_client *client, struct server *ser
 bool wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surface *focused,
 	uint32_t keycode, uint32_t keysym, uint32_t modifiers, bool pressed);
 bool wex_window_manager_has_shell_keys(struct wex_window_manager *manager);
+/* The rules for hosting native in frame at the client box, apart from those wex_scene_create adds when it is created
+ * (the box inside the frame's current surface, the native's size equal to the box). */
+bool wex_scene_hostable(struct wex_window *frame, struct view *native, const struct wlr_box *client);
 struct wex_scene *wex_scene_create(struct wex_window *frame, struct view *native,
 	const struct wlr_box *client, uint32_t configure_serial);
 void wex_scene_destroy(struct wex_scene *scene);

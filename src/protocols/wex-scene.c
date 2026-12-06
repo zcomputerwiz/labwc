@@ -459,14 +459,32 @@ native_committed(struct wl_listener *listener, void *data)
 	}
 }
 
+/* Both mapped with a buffer, a box that is not empty, and a native that draws its own decorations or has none only for
+ * a box that is the whole frame (it is shown as the frame, nothing of Wine's frame around it). The adoptions (BINT-3,
+ * BINT-5) configure the native to the box only when this holds: a native that could never be hosted at the box keeps
+ * its own size instead of being resized to it and then left detached. The box inside the frame and the native's size
+ * are left to wex_scene_create: the frame may still be on its way to the box, and the native is being asked for it. */
+bool
+wex_scene_hostable(struct wex_window *frame, struct view *native, const struct wlr_box *client)
+{
+	struct view *view = frame->view;
+	if (!view || !native || !view->mapped || !native->mapped || !view->surface || !native->surface
+			|| !view->surface->buffer || !native->surface->buffer
+			|| client->x < 0 || client->y < 0 || client->width <= 0 || client->height <= 0)
+		return false;
+	if ((native->ssd_preference == LAB_SSD_PREF_CLIENT || view_get_ssd_mode(native) == LAB_SSD_MODE_NONE)
+			&& (client->x || client->y || client->width != view->surface->current.width
+				|| client->height != view->surface->current.height))
+		return false;
+	return true;
+}
+
 struct wex_scene *
 wex_scene_create(struct wex_window *frame, struct view *native,
 		const struct wlr_box *client, uint32_t configure_serial)
 {
 	struct view *view = frame->view;
-	if (!view || !view->mapped || !native->mapped || !view->surface || !native->surface
-			|| !view->surface->buffer || !native->surface->buffer
-			|| client->x < 0 || client->y < 0 || client->width <= 0 || client->height <= 0
+	if (!wex_scene_hostable(frame, native, client)
 			|| client->width > view->surface->current.width - client->x
 			|| client->height > view->surface->current.height - client->y
 			|| native->current.width != client->width || native->current.height != client->height) {
@@ -477,11 +495,6 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 			native->mapped, native->surface && native->surface->buffer,
 			native->current.width, native->current.height,
 			client->x, client->y, client->width, client->height);
-		return NULL;
-	}
-	if ((native->ssd_preference == LAB_SSD_PREF_CLIENT || view_get_ssd_mode(native) == LAB_SSD_MODE_NONE)
-			&& (client->x || client->y || client->width != view->surface->current.width
-				|| client->height != view->surface->current.height)) {
 		return NULL;
 	}
 	struct wlr_scene_buffer *root = find_surface_buffer(&view->content_tree->node, view->surface);

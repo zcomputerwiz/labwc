@@ -190,6 +190,15 @@ adopt_converge(struct wex_window *frame)
 	if (!frame->adopt_pending || frame->scene || !native || !native->mapped || !native->surface ||
 			!frame->view || !frame->view->mapped || frame->adopt_rect.width <= 0 || frame->adopt_rect.height <= 0)
 		return;
+	if (!wex_scene_hostable(frame, native, &frame->adopt_rect)) {
+		/* never hosted at this box (its decorations): it keeps its own size and stands alone now, not after the bound */
+		wlr_log(WLR_ERROR, "wex: native cannot be hosted at its frame's client box %d,%d %dx%d; it stands alone",
+			frame->adopt_rect.x, frame->adopt_rect.y, frame->adopt_rect.width, frame->adopt_rect.height);
+		adopt_clear(frame);
+		wex_window_v1_send_foreign_group(frame->resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
+		wex_window_send_foreign_focus(frame);
+		return;
+	}
 	struct wlr_box geometry = {0};
 	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
 	struct wlr_box target = {
@@ -1439,15 +1448,18 @@ commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
 		frame->adopt_serial = serial;
 		frame->adopt_has_serial = has_serial;
 		adopt_converge(frame);
-	} else if (!frame->scene && own && own->mapped && own->surface && own->surface->buffer &&
-			own->ssd_preference != LAB_SSD_PREF_CLIENT) {
+	} else if (!frame->scene && own && own->ssd_preference != LAB_SSD_PREF_CLIENT &&
+			(own->current.width != rect->width || own->current.height != rect->height) &&
+			wex_scene_hostable(frame, own, rect)) {
 		/* BINT-5: the first group, when the native is not at the frame's client box. A native that answers its first
 		 * placement with a size of its own (a terminal rounding to whole cells) never matched the box, so the group
 		 * was never created; under WINE_EXPERIMENTAL=waylanddpi its size came as a change of its own (serial 0) that
 		 * the shell does not follow while its request is unanswered, and the shell gave up after its retries (the
 		 * native stood alone). Adopt the group as a dropped one is adopted again (BINT-3): the native is configured
 		 * to the box, an answer within it creates the group with the native's size, tagged as the answer to this
-		 * request, and the shell's frame follows that answer. */
+		 * request, and the shell's frame follows that answer. Only a native at another size that can be hosted at
+		 * the box (wex_scene_hostable): one without server decorations whose box is not the whole frame would be
+		 * resized and still never hosted. One that draws its own decorations is left as before BINT-5. */
 		frame->adopt_pending = true;
 		frame->adopt_rect = *rect;
 		frame->adopt_serial = serial;
