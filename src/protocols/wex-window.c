@@ -194,7 +194,7 @@ adopt_converge(struct wex_window *frame)
 		/* never hosted at this box (its decorations): it keeps its own size and stands alone now, not after the bound */
 		wlr_log(WLR_ERROR, "wex: native cannot be hosted at its frame's client box %d,%d %dx%d; it stands alone",
 			frame->adopt_rect.x, frame->adopt_rect.y, frame->adopt_rect.width, frame->adopt_rect.height);
-		adopt_clear(frame);
+		adopt_end(frame);
 		wex_window_v1_send_foreign_group(frame->resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
 		wex_window_send_foreign_focus(frame);
 		return;
