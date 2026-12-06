@@ -38,6 +38,7 @@ static void drop_render_children(struct wex_window *);
 static void handle_window_surface_commit(struct wl_listener *, void *);
 static void drop_corner_pieces(struct wex_window *);
 static void drop_effects(struct wex_window *);
+static void adopt_retry(struct wex_window *);
 static void handle_manager_set_effects(struct wl_client *, struct wl_resource *,
 	const char *, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, int32_t, int32_t, int32_t);
 static void handle_manager_set_material(struct wl_client *, struct wl_resource *,
@@ -117,6 +118,7 @@ release_foreign_association(struct wex_window *frame, bool notify)
 	}
 	foreign->frame = NULL;
 	frame->foreign = NULL;
+	frame->adopt_pending = false;
 	if (notify && frame->view) {
 		wex_window_v1_send_foreign_association(frame->resource,
 			WEX_WINDOW_V1_ASSOCIATION_STATUS_UNBOUND);
@@ -134,6 +136,84 @@ wex_window_drop_scene(struct wex_window *frame)
 	wex_window_send_foreign_focus(frame);
 	if (frame->view) wex_window_v1_send_foreign_group(frame->resource,
 		WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
+}
+
+/* BINT-3: after a drop the compositor decided, the native client stays where wex_scene_destroy left it, at its own
+ * size, which is often another scale's logical place and never the frame's client box; and a group is only created
+ * again (wex_scene_create) when the native's size equals the box. Nothing asked the native for that size, so the
+ * frame stayed hidden (its proxy is disabled until a group holds) and the native stood alone (B234), or stayed at the
+ * other scale's place (the 779,456 family). Configure the native to the frame's newest client box, placed in the
+ * current scale as wex_scene_reconfigure places it; its answer retries the group (adopt_retry). */
+static void
+adopt_converge(struct wex_window *frame)
+{
+	struct view *native = frame->foreign ? frame->foreign->view : NULL;
+	if (!frame->adopt_pending || frame->scene || !native || !native->mapped || !native->surface ||
+			!frame->view || !frame->view->mapped || frame->adopt_rect.width <= 0 || frame->adopt_rect.height <= 0)
+		return;
+	struct wlr_box geometry = {0};
+	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
+	struct wlr_box target = {
+		frame->view->pending.x + frame->adopt_rect.x - geometry.x,
+		frame->view->pending.y + frame->adopt_rect.y - geometry.y,
+		frame->adopt_rect.width, frame->adopt_rect.height};
+	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(native->surface);
+	frame->adopt_configure_serial = xdg && xdg->toplevel ?
+		wlr_xdg_toplevel_set_size(xdg->toplevel, target.width, target.height) : 0;
+	view_move_resize(native, target);
+	wlr_log(WLR_INFO, "wex: native configured to its frame's client box %d,%d %dx%d to adopt the group again",
+		target.x, target.y, target.width, target.height);
+}
+
+void
+wex_window_drop_scene_recover(struct wex_window *frame)
+{
+	struct wex_scene *scene = frame->scene;
+	if (!scene) return;
+	struct wlr_box client;
+	uint32_t serial;
+	bool has_serial;
+	wex_scene_latest_client(scene, &client, &serial, &has_serial);
+	wlr_log(WLR_ERROR, "wex: hosted group dropped by the compositor; adopting it again at %d,%d %dx%d",
+		client.x, client.y, client.width, client.height);
+	wex_window_drop_scene(frame);
+	frame->adopt_pending = true;
+	frame->adopt_rect = client;
+	frame->adopt_serial = serial;
+	frame->adopt_has_serial = has_serial;
+	adopt_converge(frame);
+}
+
+/* A commit of the native while a group is to be adopted again: once it has acknowledged the configure, the group is
+ * created with the size the native chose (a terminal answers with whole cells), inside the frame's client area. */
+static void
+adopt_retry(struct wex_window *frame)
+{
+	struct view *native = frame->foreign ? frame->foreign->view : NULL;
+	if (!frame->adopt_pending || frame->scene || !native || !native->surface || !native->surface->buffer ||
+			!frame->view || !frame->view->surface)
+		return;
+	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(native->surface);
+	if (xdg && frame->adopt_configure_serial &&
+			(int32_t)(xdg->current.configure_serial - frame->adopt_configure_serial) < 0)
+		return;
+	struct wlr_box rect = frame->adopt_rect;
+	int width = native->current.width, height = native->current.height;
+	/* A maximized frame's client box is the output's: the native takes it (wex_scene_create then needs the exact size),
+	 * the frame never follows the native's own (a maximized frame shrunk to a terminal's restored size otherwise). */
+	if (frame->view->maximized != VIEW_AXIS_BOTH) {
+		if (width > 0 && width <= frame->view->surface->current.width - rect.x) rect.width = width;
+		if (height > 0 && height <= frame->view->surface->current.height - rect.y) rect.height = height;
+	}
+	frame->scene = wex_scene_create(frame, native, &rect, frame->adopt_has_serial ? frame->adopt_serial : 0);
+	if (!frame->scene) return;
+	frame->adopt_pending = false;
+	frame->effects_valid = false;
+	wlr_log(WLR_ERROR, "wex: hosted group adopted again, client %d,%d %dx%d", rect.x, rect.y, rect.width, rect.height);
+	wex_scene_view_moved(frame->view);
+	wex_foreign_window_update(native);
+	wex_window_v1_send_foreign_group(frame->resource, WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
+	wex_window_send_foreign_focus(frame);
 }
 
 static uint32_t
@@ -199,6 +279,7 @@ foreign_constraints_committed(struct wl_listener *listener, void *data)
 	if (memcmp(&hints, &foreign->last_hints, sizeof(hints))) {
 		foreign_send_snapshot(foreign);
 	}
+	if (foreign->frame) adopt_retry(foreign->frame);
 }
 
 static void
@@ -1284,10 +1365,18 @@ commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
 			has_serial ? serial : 0);
 		if (frame->scene) {
 			created = true;
+			frame->adopt_pending = false;
 			frame->effects_valid = false;
 			wex_scene_view_moved(frame->view);
 			wex_foreign_window_update(frame->foreign->view);
 		}
+	}
+	if (!frame->scene && frame->adopt_pending) {
+		/* a newer client box while the group is to be adopted again: the native is configured to that one */
+		frame->adopt_rect = *rect;
+		frame->adopt_serial = serial;
+		frame->adopt_has_serial = has_serial;
+		adopt_converge(frame);
 	}
 	bool active = frame->scene && wex_scene_matches(frame->scene, rect);
 	if (active && !created && has_serial && !wex_scene_is_resizing(frame->scene)) {
@@ -1333,6 +1422,7 @@ static void
 handle_wex_window_uncommit_foreign(struct wl_client *client, struct wl_resource *resource, uint32_t serial)
 {
 	struct wex_window *frame = wl_resource_get_user_data(resource);
+	frame->adopt_pending = false;   /* Wine's own detach: no adoption follows */
 	if (frame->scene) wex_window_drop_scene(frame);
 	else {
 		wex_window_v1_send_foreign_group(resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);

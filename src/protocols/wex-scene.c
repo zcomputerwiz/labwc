@@ -237,7 +237,8 @@ frame_committed(struct wl_listener *listener, void *data)
 	}
 	if (!surface->buffer || scene->client.width > surface->current.width - scene->client.x
 			|| scene->client.height > surface->current.height - scene->client.y) {
-		wex_window_drop_scene(scene->frame);
+		if (surface->buffer) wex_window_drop_scene_recover(scene->frame);
+		else wex_window_drop_scene(scene->frame);
 		return;
 	}
 	apply_ring(scene);
@@ -302,7 +303,7 @@ keep_timer_fired(void *data)
 		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
 			"followed; dropping the group (safety cap)");
 		keep_clear(scene);
-		wex_window_drop_scene(scene->frame);
+		wex_window_drop_scene_recover(scene->frame);
 	}
 	return 0;
 }
@@ -367,7 +368,11 @@ native_committed(struct wl_listener *listener, void *data)
 			view_get_ssd_mode(native) != LAB_SSD_MODE_NONE ||
 			(native->ssd_preference == LAB_SSD_PREF_CLIENT &&
 			 scene->restore_decor != LAB_SSD_MODE_NONE)) {
-		wex_window_drop_scene(scene->frame);
+		/* only a size of its own is recovered: a lost buffer or a decoration of its own ends the group */
+		bool own_size = native->surface->buffer && view_get_ssd_mode(native) == LAB_SSD_MODE_NONE &&
+			!(native->ssd_preference == LAB_SSD_PREF_CLIENT && scene->restore_decor != LAB_SSD_MODE_NONE);
+		if (own_size) wex_window_drop_scene_recover(scene->frame);
+		else wex_window_drop_scene(scene->frame);
 	}
 }
 
@@ -519,6 +524,19 @@ bool
 wex_scene_is_resizing(struct wex_scene *scene)
 {
 	return scene && scene->resize != NULL;
+}
+void
+wex_scene_latest_client(struct wex_scene *scene, struct wlr_box *client, uint32_t *serial, bool *has_serial)
+{
+	if (scene->resize && scene->resize->automatic) {
+		*client = scene->resize->client;
+		*serial = scene->resize->group_serial;
+		*has_serial = true;
+	} else {
+		*client = scene->client;
+		*serial = scene->native->wex_geometry_serial;
+		*has_serial = *serial != 0;
+	}
 }
 void
 wex_scene_before_apply_geometry(struct view *view,
@@ -742,11 +760,11 @@ resize_timeout(void *data)
 {
 	struct wex_scene *scene = data;
 	if (scene->resize->automatic) {
-		wex_window_drop_scene(scene->frame);
+		wex_window_drop_scene_recover(scene->frame);
 		return 0;
 	}
 	if (!scene->resize->rollback) resize_rollback(scene);
-	else wex_window_drop_scene(scene->frame);
+	else wex_window_drop_scene_recover(scene->frame);
 	return 0;
 }
 

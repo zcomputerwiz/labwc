@@ -112,6 +112,13 @@ struct wex_window {
 
 	/* Live thumbnails (v14) */
 	struct wlr_scene_tree *thumbnail_tree;
+
+	/* A group the compositor dropped on its own (a transaction's timeout, a size mismatch) is adopted again (BINT-3):
+	 * the native client is configured to the frame's newest client box and placed there, and each of its commits
+	 * retries the group with that box until it holds. Cleared by a new group and by Wine's own uncommit. */
+	bool adopt_pending, adopt_has_serial;
+	uint32_t adopt_serial, adopt_configure_serial;   /* the group's serial; the native's xdg configure to wait for */
+	struct wlr_box adopt_rect;
 };
 
 void wex_window_update_effects(struct wex_window *win);
@@ -145,6 +152,10 @@ void wex_scene_before_apply_geometry(struct view *view,
 	int old_width, int old_height, int new_width, int new_height);
 bool wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client);
 void wex_window_drop_scene(struct wex_window *frame);
+/* a drop the compositor decides (not Wine's uncommit, not the native's unmap): the group is adopted again */
+void wex_window_drop_scene_recover(struct wex_window *frame);
+/* the newest client box of the group: the running layout transaction's, else the laid-out one; its group serial */
+void wex_scene_latest_client(struct wex_scene *scene, struct wlr_box *client, uint32_t *serial, bool *has_serial);
 void wex_scene_view_minimized(struct view *view, bool minimized);
 bool wex_scene_server_decorated(struct wex_scene *scene);
 uint32_t wex_scene_focus_target(struct wex_scene *scene);
