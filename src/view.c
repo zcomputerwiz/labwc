@@ -1881,10 +1881,8 @@ view_adjust_for_layout_change(struct view *view)
 		view_discover_output(view, NULL);
 		/* The old edge can temporarily lie outside the smaller logical output,
 		 * so scene intersection alone cannot deliver its new preferred scale. */
-		if (view->surface && output_is_usable(view->output)) {
+		if (view->surface && output_is_usable(view->output))
 			wlr_fractional_scale_v1_notify_scale(view->surface, view->output->wlr_output->scale);
-			wex_window_note_scale(view, view->output->wlr_output->scale);
-		}
 		/* A maximized or fullscreen Wine window cannot size itself: xdg gives
 		 * it its size in a configure. Wine re-maximizes it for the new work
 		 * area (win32u, SPI_SETWORKAREA) and waits for the matching configure,

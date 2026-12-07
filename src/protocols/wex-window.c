@@ -1611,13 +1611,6 @@ handle_wex_window_configure_foreign(struct wl_client *client, struct wl_resource
 		WEX_WINDOW_V1_GROUP_STATUS_ACTIVE : WEX_WINDOW_V1_GROUP_STATUS_NOT_READY);
 }
 
-void
-wex_window_note_scale(struct view *view, float scale)
-{
-	if (view && view->wex_window && scale > 0)
-		view->wex_window->told_scale120 = (uint32_t)lroundf(scale * 120);
-}
-
 static void configure_foreign_frame(struct wex_window *frame, struct wl_resource *resource, uint32_t serial,
 	int32_t x, int32_t y, int32_t width, int32_t height, int32_t frame_width, int32_t frame_height, uint32_t scale);
 

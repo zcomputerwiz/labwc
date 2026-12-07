@@ -20,10 +20,6 @@ struct buffer_watch {
 	struct wl_listener destroy;
 	struct wex_scene *owner;
 	struct wl_listener *extra;
-	/* the frame's buffers (root and ring): wlroots' scene tells the surface the scale of a buffer's primary output on
-	 * its outputs_update; recorded as the frame's told scale (D6 follow-up 2). notify NULL: not listening. */
-	struct wl_listener outputs;
-	struct wex_window *frame;
 };
 /* Plain scene buffers retain immutable references. Do not replace buffers on
  * wlr_scene_surface nodes: those own wlroots' mutable-client-buffer bookkeeping.
@@ -125,14 +121,36 @@ scale120(float scale)
 	return scale > 0 ? (uint32_t)lroundf(scale * 120) : 0;
 }
 
-/* The scale the frame was last told (wexcomp's notify or wlroots' scene, frame->told_scale120); view->output's until
- * one is known. "The frame's scale" everywhere in this file (C5, review nit). */
+/* "The frame's scale" everywhere in this file (C5, review nit): the scale of the output the frame overlaps most, the
+ * rule wlroots' scene uses for a buffer's primary output, computed for the whole frame. Not a scale recorded from the
+ * scene's notifications: while hosted, the frame's surface is shown by four ring buffers, each with its own primary
+ * output, so a maximized frame's right piece reaching a few pixels into the next output told the surface that output's
+ * scale and the record flapped between the two (found in testing). With no overlap (minimized, hidden) the last scale
+ * is kept, as the surface keeps its last preferred scale (B4); view->output's before any is known. */
 static float
 frame_scale(struct wex_scene *scene)
 {
 	struct wex_window *frame = scene->frame;
+	struct view *view = frame->view;
+	if (!view) return frame->told_scale120 ? frame->told_scale120 / 120.0f : 1;
+	struct server *server = view->server;
+	struct output *output;
+	long best = 0;
+	float scale = 0;
+	wl_list_for_each(output, &server->outputs, link) {
+		if (!output_is_usable(output)) continue;
+		struct wlr_box layout_box, overlap;
+		wlr_output_layout_get_box(server->output_layout, output->wlr_output, &layout_box);
+		if (!wlr_box_intersection(&overlap, &view->current, &layout_box)) continue;
+		long area = (long)overlap.width * overlap.height;
+		if (area > best) {
+			best = area;
+			scale = output->wlr_output->scale;
+		}
+	}
+	if (scale > 0 && !view->minimized) frame->told_scale120 = scale120(scale);
 	if (frame->told_scale120) return frame->told_scale120 / 120.0f;
-	return frame->view && frame->view->output ? frame->view->output->wlr_output->scale : 1;
+	return view->output ? view->output->wlr_output->scale : 1;
 }
 
 static struct wlr_scene_buffer *
@@ -161,10 +179,6 @@ buffer_destroyed(struct wl_listener *listener, void *data)
 {
 	struct buffer_watch *watch = wl_container_of(listener, watch, destroy);
 	wl_list_remove(&watch->destroy.link);
-	if (watch->outputs.notify) {
-		wl_list_remove(&watch->outputs.link);
-		watch->outputs.notify = NULL;
-	}
 	watch->buffer = NULL;
 	if (watch->extra && watch->extra->notify) {
 		wl_list_remove(&watch->extra->link);
@@ -173,22 +187,6 @@ buffer_destroyed(struct wl_listener *listener, void *data)
 	if (watch->owner && watch->owner->frame->scene == watch->owner) {
 		wex_window_drop_scene(watch->owner->frame);
 	}
-}
-static void
-frame_outputs_updated(struct wl_listener *listener, void *data)
-{
-	struct buffer_watch *watch = wl_container_of(listener, watch, outputs);
-	if (watch->buffer && watch->buffer->primary_output && watch->frame)
-		watch->frame->told_scale120 = (uint32_t)lroundf(watch->buffer->primary_output->output->scale * 120);
-}
-static void
-watch_frame_outputs(struct buffer_watch *watch, struct wex_window *frame)
-{
-	watch->frame = frame;
-	watch->outputs.notify = frame_outputs_updated;
-	wl_signal_add(&watch->buffer->events.outputs_update, &watch->outputs);
-	if (watch->buffer->primary_output)
-		frame->told_scale120 = (uint32_t)lroundf(watch->buffer->primary_output->output->scale * 120);
 }
 static void
 watch_buffer(struct buffer_watch *watch, struct wlr_scene_buffer *buffer)
@@ -806,9 +804,6 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 		node_descriptor_create(&piece->buffer->node, LAB_NODE_DESC_VIEW, view);
 		piece->buffer->point_accepts_input = ring_accepts_input;
 	}
-	/* every buffer of the frame's surface can tell it a scale (wlroots' scene, on its outputs_update) */
-	watch_frame_outputs(&scene->root, frame);
-	for (unsigned i = 0; i < 4; ++i) watch_frame_outputs(&scene->ring[i], frame);
 	scene->restore_parent = native->scene_tree->node.parent;
 	scene->parent_destroy.notify = parent_destroyed;
 	wl_signal_add(&scene->restore_parent->node.events.destroy, &scene->parent_destroy);
@@ -870,7 +865,6 @@ wex_scene_destroy(struct wex_scene *scene)
 	if (scene->native_frame_done.notify) wl_list_remove(&scene->native_frame_done.link);
 	if (scene->root.buffer) {
 		wl_list_remove(&scene->root.destroy.link);
-		if (scene->root.outputs.notify) wl_list_remove(&scene->root.outputs.link);
 		wlr_scene_node_set_enabled(&scene->root.buffer->node, true);
 	}
 	if (scene->native_root.buffer) wl_list_remove(&scene->native_root.destroy.link);
