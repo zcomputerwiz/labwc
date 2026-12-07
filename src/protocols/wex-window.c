@@ -100,6 +100,7 @@ static void
 adopt_clear(struct wex_window *frame)
 {
 	frame->adopt_pending = false;
+	frame->adopt_on_restore = false;
 	if (frame->adopt_timer) {
 		wl_event_source_remove(frame->adopt_timer);
 		frame->adopt_timer = NULL;
@@ -204,11 +205,35 @@ adopt_timeout(void *data)
 		wlr_log(WLR_ERROR, "wex: native did not answer its frame's client box in 2 s; it stands alone");
 		adopt_end(frame);
 		if (frame->view) {
+			frame->adopt_on_restore = frame->view->minimized && frame->foreign && frame->foreign->view;
 			wex_window_v1_send_foreign_group(frame->resource, WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
 			wex_window_send_foreign_focus(frame);
 		}
 	}
 	return 0;
+}
+
+static void adopt_converge(struct wex_window *frame);
+
+/* A frame restored after the bound ended its adoption while it was minimized: its native is restored with it and the
+ * group adopted again at the newest client box, bounded as any adoption. Wine does not send the box again for a restore
+ * to the same box, so without this the native stood alone until the frame's next change of size (BINT-6 review). */
+void
+wex_window_frame_restored(struct wex_window *frame)
+{
+	if (!frame->adopt_on_restore || frame->scene || frame->adopt_pending) {
+		frame->adopt_on_restore = false;
+		return;
+	}
+	frame->adopt_on_restore = false;
+	struct view *native = frame->foreign ? frame->foreign->view : NULL;
+	if (!native || !frame->view) return;
+	if (native->minimized) view_minimize(native, false);
+	wlr_log(WLR_ERROR, "wex: frame restored after its adoption ended while minimized; adopting the group again at %d,%d %dx%d",
+		frame->adopt_rect.x, frame->adopt_rect.y, frame->adopt_rect.width, frame->adopt_rect.height);
+	adopt_begin(frame);
+	frame->adopt_configure_serial = 0;
+	adopt_converge(frame);
 }
 
 static void
@@ -1473,6 +1498,9 @@ commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
 			has_serial ? serial : 0);
 		if (frame->scene) {
 			created = true;
+			if (frame->adopt_pending)
+				wlr_log(WLR_ERROR, "wex: hosted group adopted again by Wine's commit, client %d,%d %dx%d",
+					rect->x, rect->y, rect->width, rect->height);
 			adopt_clear(frame);
 			frame->effects_valid = false;
 			wex_scene_view_moved(frame->view);

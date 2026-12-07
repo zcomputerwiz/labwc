@@ -714,6 +714,10 @@ wex_scene_view_minimized(struct view *view, bool minimized)
 {
 	struct wex_scene *scene = view->wex_window ? view->wex_window->scene :
 		view->wex_foreign_frame ? view->wex_foreign_frame->scene : NULL;
+	if (!scene && !minimized && view->wex_window && view->wex_window->adopt_on_restore) {
+		wex_window_frame_restored(view->wex_window);
+		return;
+	}
 	if (!scene || scene->state_sync) return;
 	if (minimized && scene->resize) resize_rollback(scene);
 	scene->state_sync = true;

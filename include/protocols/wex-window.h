@@ -120,6 +120,9 @@ struct wex_window {
 	uint32_t adopt_serial, adopt_configure_serial;   /* the group's serial; the native's xdg configure to wait for */
 	struct wlr_box adopt_rect;
 	struct wl_event_source *adopt_timer;   /* the bound for a native that never answers the configure (2 s) */
+	/* the bound ended an adoption while the frame was minimized (a minimized native need not answer): the group is
+	 * adopted again when the frame is restored, since Wine sends nothing new for a restore to the same box */
+	bool adopt_on_restore;
 };
 
 void wex_window_update_effects(struct wex_window *win);
@@ -158,6 +161,7 @@ bool wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const stru
 void wex_window_drop_scene(struct wex_window *frame);
 /* a drop the compositor decides (not Wine's uncommit, not the native's unmap): the group is adopted again */
 void wex_window_drop_scene_recover(struct wex_window *frame);
+void wex_window_frame_restored(struct wex_window *frame);
 /* the newest client box of the group: the running layout transaction's, else the laid-out one; its group serial */
 void wex_scene_latest_client(struct wex_scene *scene, struct wlr_box *client, uint32_t *serial, bool *has_serial);
 void wex_scene_view_minimized(struct view *view, bool minimized);
