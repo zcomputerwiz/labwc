@@ -1621,7 +1621,7 @@ wex_window_note_scale(struct view *view, float scale)
 static void configure_foreign_frame(struct wex_window *frame, struct wl_resource *resource, uint32_t serial,
 	int32_t x, int32_t y, int32_t width, int32_t height, int32_t frame_width, int32_t frame_height, uint32_t scale);
 
-/* Test hook WEX_TEST_STALE_LAYOUT=2 (D6 follow-up 2): Wine's held layout request is processed 3 s late */
+/* Test hook WEX_TEST_STALE_LAYOUT=2 (D6 follow-up 2): Wine's held layout request is processed 6 s late */
 static int
 test_hold_fired(void *data)
 {
@@ -1644,7 +1644,7 @@ handle_wex_window_configure_foreign_frame(struct wl_client *client, struct wl_re
 {
 	struct wex_window *frame = wl_resource_get_user_data(resource);
 	if (frame->test_hold && !frame->test_held.queued) {
-		/* test hook WEX_TEST_STALE_LAYOUT=2: hold this request 3 s, so the refused stale layout meets S2's bound */
+		/* test hook WEX_TEST_STALE_LAYOUT=2: hold this request 6 s, so the refused stale layout meets S2's bound (4 s) */
 		frame->test_hold = false;
 		if (!frame->test_hold_timer)
 			frame->test_hold_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
@@ -1659,8 +1659,8 @@ handle_wex_window_configure_foreign_frame(struct wl_client *client, struct wl_re
 			frame->test_held.height = height;
 			frame->test_held.frame_width = frame_width;
 			frame->test_held.frame_height = frame_height;
-			wl_event_source_timer_update(frame->test_hold_timer, 3000);
-			wlr_log(WLR_ERROR, "wex: test hook: holding layout request %u for 3 s", serial);
+			wl_event_source_timer_update(frame->test_hold_timer, 6000);
+			wlr_log(WLR_ERROR, "wex: test hook: holding layout request %u for 6 s", serial);
 			return;
 		}
 	}

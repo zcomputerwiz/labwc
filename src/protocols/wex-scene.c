@@ -94,7 +94,7 @@ struct wex_scene {
 	bool await_native;
 	uint32_t await_native_serial, await_group_serial;
 	/* D6 follow-up 2 (BINT-4), S1/S2: a layout for the scale the frame has left, refused and kept (the newest) until a
-	 * transaction begins or refused_timer runs it, 2 s after the first refusal */
+	 * transaction begins or refused_timer runs it, 4 s after the first refusal */
 	bool refused;
 	uint32_t refused_serial;
 	struct wlr_box refused_client;
@@ -333,7 +333,7 @@ frame_committed(struct wl_listener *listener, void *data)
 		/* Test hook (wayland-group-drop-cases.sh STALE, D6 follow-up 2): WEX_TEST_STALE_LAYOUT=1 replays the group's
 		 * last layout request (box, extent, scale) once per scale change, as a Wine that had not processed the change
 		 * would send it (a test serial: Wine ignores its reply); S1 must refuse it. =2 also holds Wine's next request
-		 * for 3 s, so S2 runs the refused one. Unset: nothing. */
+		 * for 6 s, so S2 (4 s) runs the refused one. Unset: nothing. */
 		static int test_stale = -1;
 		static uint32_t test_serial = 0x7f000000u;
 		if (test_stale < 0) {
@@ -343,13 +343,27 @@ frame_committed(struct wl_listener *listener, void *data)
 		}
 		if (test_stale > 0 && scene->last_valid && !scene->test_replayed && !scene->resize) {
 			scene->test_replayed = true;
-			if (test_stale == 2) scene->frame->test_hold = true;
 			struct wlr_box client = scene->last_client;
 			struct wex_layout_extent extent = scene->last_extent;
-			wlr_log(WLR_ERROR, "wex: test hook: replaying the last layout (client %d,%d %dx%d, scale %u/120) as %u%s",
+			/* the last layout's box is the group's own, and a request for it runs nothing; a stale layout has another
+			 * box (the old scale's), so the replay is 1 px narrower */
+			/* narrower than the last layout and than the group's own box (the native's size may have made the box
+			 * 1 px narrower already) */
+			int narrower = client.width - 1 == scene->client.width ? 2 : 1;
+			if (client.width > narrower) {
+				client.width -= narrower;
+				extent.width -= narrower;
+			}
+			wlr_log(WLR_ERROR, "wex: test hook: replaying the last layout 1 px narrower (client %d,%d %dx%d, scale %u/120) as %u%s",
 				client.x, client.y, client.width, client.height, extent.scale120, test_serial,
-				test_stale == 2 ? ", holding Wine's next one 3 s" : "");
-			scene_reconfigure(scene->frame, test_serial++, &client, &extent, false);
+				test_stale == 2 ? ", holding Wine's next one 6 s" : "");
+			uint32_t serial = test_serial++;
+			struct wex_window *frame = scene->frame;
+			scene_reconfigure(frame, serial, &client, &extent, false);
+			/* =2: Wine's next request is held only after this replay was refused (holding an unrelated one, a restore's,
+			 * left the native at its maximized size for seconds and broke the case) */
+			if (test_stale == 2 && frame->scene == scene && scene->refused && scene->refused_serial == serial)
+				frame->test_hold = true;
 			return;
 		}
 		/* An output scale change in progress: the frame's buffers at the new scale keep the old physical size until
@@ -484,7 +498,7 @@ refused_timer_fired(void *data)
 	scene->refused = false;
 	struct wlr_box client = scene->refused_client;
 	struct wex_layout_extent extent = scene->refused_extent;
-	wlr_log(WLR_ERROR, "wex: no layout followed the refused layout %u in 2 s; running it (no second reply)",
+	wlr_log(WLR_ERROR, "wex: no layout followed the refused layout %u in 4 s; running it (no second reply)",
 		scene->refused_serial);
 	scene_reconfigure(scene->frame, scene->refused_serial, &client, &extent, true);
 	return 0;
@@ -1510,8 +1524,11 @@ scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_bo
 			if (!scene->refused_timer)
 				scene->refused_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
 					frame->manager->server->wl_display), refused_timer_fired, scene);
-			/* 2 s from the first refusal, not restarted by later ones (a stream of them cannot hold it off) */
-			if (scene->refused_timer) wl_event_source_timer_update(scene->refused_timer, 2000);
+			/* from the first refusal, not restarted by later ones (a stream of them cannot hold it off) */
+			/* 4 s: longer than Wine takes to catch up with a scale change (its scale comes from its monitor data, not
+			 * the preferred scale, and its driver waits up to 2 s for the shell's conversion; about 3.4 s in the lab),
+			 * so the bound is for a Wine that never does, not one that is on its way */
+			if (scene->refused_timer) wl_event_source_timer_update(scene->refused_timer, 4000);
 		}
 		wlr_log(WLR_ERROR, "wex: layout %u for scale %u/120 refused: the frame was told %u/120 since the group was laid "
 			"out (client %d,%d %dx%d)%s", serial, extent->scale120, told, client->x, client->y, client->width,
