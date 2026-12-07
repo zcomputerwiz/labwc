@@ -82,6 +82,12 @@ struct wex_scene {
 	bool await_extent, await_stuck;
 	int await_tolerance;
 	struct wl_event_source *await_timer;
+	/* The same layout's native had not answered at the timeout (N2): it still has the previous layout's size at the
+	 * new place, a geometry nobody asked for, so it is withheld from the shell (as during an adoption, BINT-6) until a
+	 * commit acknowledges await_native_serial, then reported as the answer to await_group_serial. Bounded by
+	 * await_timer. */
+	bool await_native;
+	uint32_t await_native_serial, await_group_serial;
 };
 
 static void resize_rollback(struct wex_scene *scene);
@@ -342,13 +348,41 @@ keep_clear(struct wex_scene *scene)
 /* N3 (D6 follow-up 1): the wait for a frame that has not reached the extent Wine announced ends by the frame reaching
  * it, the next transaction, or the group's end (wex_scene_destroy removes the timer). */
 static void
+await_timer_disarm(struct wex_scene *scene)
+{
+	if (scene->await_timer && !scene->await_extent && !scene->await_native)
+		wl_event_source_timer_update(scene->await_timer, 0);
+}
+
+static void
 await_clear(struct wex_scene *scene, const char *why)
 {
 	if (scene->await_extent)
 		wlr_log(WLR_ERROR, "wex: the wait for the frame's announced extent %dx%d ends: %s",
 			scene->frame_width, scene->frame_height, why);
 	scene->await_extent = scene->await_stuck = false;
-	if (scene->await_timer) wl_event_source_timer_update(scene->await_timer, 0);
+	await_timer_disarm(scene);
+}
+
+/* The kept layout's native answered (or the bound gave up on it): its geometry goes to the shell, as the answer to the
+ * layout when it is one. reported false: a new layout superseded the wait (its own transaction tags what follows). */
+static void
+await_native_end(struct wex_scene *scene, bool report, bool answered, const char *why)
+{
+	if (!scene->await_native) return;
+	scene->await_native = false;
+	await_timer_disarm(scene);
+	wlr_log(WLR_ERROR, "wex: the kept layout's native %s (%dx%d for client %dx%d)", why,
+		scene->native->current.width, scene->native->current.height, scene->client.width, scene->client.height);
+	if (!report) return;
+	if (answered) scene->native->wex_geometry_serial = scene->await_group_serial;
+	wex_foreign_window_update(scene->native);
+}
+
+bool
+wex_scene_withholds_native(struct wex_scene *scene)
+{
+	return scene && scene->await_native;
 }
 
 static bool
@@ -364,6 +398,7 @@ static int
 await_timer_fired(void *data)
 {
 	struct wex_scene *scene = data;
+	await_native_end(scene, true, false, "did not answer in 2 s; its geometry is reported");
 	if (!scene->await_extent) return 0;
 	struct wlr_surface *surface = scene->frame->view->surface;
 	wlr_log(WLR_ERROR, "wex: the frame did not reach the extent %dx%d its layout announced in 2 s (frame %dx%d, "
@@ -376,17 +411,22 @@ await_timer_fired(void *data)
 	return 0;
 }
 
+/* native_serial: the layout's configure the native has not answered yet, 0 when it has */
 static void
-await_begin(struct wex_scene *scene, int tolerance, bool stuck)
+await_begin(struct wex_scene *scene, int tolerance, bool stuck, uint32_t native_serial, uint32_t group_serial)
 {
 	scene->await_tolerance = tolerance;
 	scene->await_stuck = stuck;
-	if (!stuck && frame_at_extent(scene)) return;
+	bool extent = stuck || !frame_at_extent(scene);
+	if (!extent && !native_serial) return;
 	if (!scene->await_timer)
 		scene->await_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
 			scene->frame->manager->server->wl_display), await_timer_fired, scene);
 	if (!scene->await_timer) return;   /* no bound possible: do not wait, the frame's next commit is checked as before */
-	scene->await_extent = true;
+	scene->await_extent = extent;
+	scene->await_native = native_serial != 0;
+	scene->await_native_serial = native_serial;
+	scene->await_group_serial = group_serial;
 	wl_event_source_timer_update(scene->await_timer, 2000);
 }
 
@@ -489,6 +529,14 @@ native_committed(struct wl_listener *listener, void *data)
 {
 	struct wex_scene *scene = wl_container_of(listener, scene, native_commit);
 	struct view *native = scene->native;
+	/* A layout kept before its native answered (N2): commits before the answer still carry the previous layout's
+	 * size and change nothing; the one that acknowledges the layout's configure is its answer, reported to the shell
+	 * as such, and then handled below like any (a size of its own keeps the group with that size). */
+	if (scene->await_native && !scene->resize && native->surface->buffer) {
+		struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(native->surface);
+		if (xdg && (int32_t)(xdg->current.configure_serial - scene->await_native_serial) < 0) return;
+		await_native_end(scene, true, true, "answered the kept layout");
+	}
 	if (scene->resize && native->surface->buffer &&
 			view_get_ssd_mode(native) == LAB_SSD_MODE_NONE &&
 			native->ssd_preference != LAB_SSD_PREF_CLIENT) {
@@ -991,6 +1039,10 @@ resize_timeout(void *data)
 		bool stuck = resize->test_stuck;
 		bool answered = resize->ready;   /* read before resize_finish frees the transaction */
 		struct wlr_box wine_client = resize->wine_client;
+		/* an xdg native that has not answered is waited for by its configure serial; an XWayland one has none, and its
+		 * geometry is reported as before */
+		uint32_t native_serial = answered ? 0 : resize->configure_serial;
+		uint32_t group_serial = resize->group_serial;
 		scene->client = resize->client;
 		scene->frame_width = resize->frame_width;
 		scene->frame_height = resize->frame_height;
@@ -1020,7 +1072,9 @@ resize_timeout(void *data)
 		wlr_log(WLR_ERROR, "wex: layout kept before the frame answered: client %d,%d %dx%d in the announced frame %dx%d%s",
 			scene->client.x, scene->client.y, scene->client.width, scene->client.height,
 			scene->frame_width, scene->frame_height, own_size ? " (the native's own size)" : "");
-		await_begin(scene, tolerance, stuck);
+		/* the native's geometry is withheld from here (wex_scene_withholds_native) until it answers: the move below
+		 * puts its old size at the kept box's place */
+		await_begin(scene, tolerance, stuck, native_serial, group_serial);
 		apply_ring(scene);
 		wex_scene_view_moved(scene->frame->view);
 		/* The shell follows the native: told when the kept box is not the one Wine asked for (the native's own size, now
@@ -1305,6 +1359,7 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	struct resize_transaction *resize = resize_begin(scene);
 	if (!resize) return false;
 	await_clear(scene, "a new layout");   /* it supersedes the wait for the previous one's frame */
+	await_native_end(scene, false, false, "is asked for a new layout");
 	float scale = frame->view->output ? frame->view->output->wlr_output->scale : 1;
 	double ratio = scene->scale / scale;
 	/* The frame's margins at the scene's scale, from the last frame size that matched the client box: during an

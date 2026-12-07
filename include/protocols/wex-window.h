@@ -173,6 +173,8 @@ void wex_window_frame_restored(struct wex_window *frame);
 /* the newest client box of the group: the running layout transaction's, else the laid-out one; its group serial */
 void wex_scene_latest_client(struct wex_scene *scene, struct wlr_box *client, uint32_t *serial, bool *has_serial);
 void wex_scene_view_minimized(struct view *view, bool minimized);
+/* a layout was kept before its native answered (D6 follow-up 1, N2): the native's geometry is withheld until it does */
+bool wex_scene_withholds_native(struct wex_scene *scene);
 bool wex_scene_server_decorated(struct wex_scene *scene);
 uint32_t wex_scene_focus_target(struct wex_scene *scene);
 void wex_window_send_foreign_focus(struct wex_window *frame);

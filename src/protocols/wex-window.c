@@ -386,11 +386,16 @@ foreign_send_snapshot(struct wex_foreign_window *foreign)
 	foreign->last_hints = hints;
 }
 
-/* BINT-6: a native whose group is being adopted reports no geometry (wex_foreign_window_update_min_version) */
+/* BINT-6: a native whose group is being adopted reports no geometry (wex_foreign_window_update_min_version); nor
+ * does one whose layout was kept before it answered (D6 follow-up 1, N2), for the same reason: it is at the box's
+ * place with its old size until it answers */
 static bool
 foreign_adopting(struct view *view)
 {
-	return view->wex_foreign_frame && view->wex_foreign_frame->adopt_pending && !view->wex_foreign_frame->scene;
+	struct wex_window *frame = view->wex_foreign_frame;
+	if (!frame) return false;
+	if (frame->scene) return wex_scene_withholds_native(frame->scene);
+	return frame->adopt_pending;
 }
 
 static void
