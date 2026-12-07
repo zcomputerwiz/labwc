@@ -522,7 +522,12 @@ static int
 keep_timer_fired(void *data)
 {
 	struct wex_scene *scene = data;
-	if (scene->resize) return 0;   /* a transaction runs and records the state itself (the same gap as review C1) */
+	/* A transaction runs and records the state itself (the same gap as review C1); look again shortly, since a
+	 * transaction that rolls back clears nothing */
+	if (scene->resize) {
+		if (scene->keep_since && scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 200);
+		return 0;
+	}
 	if (scene->keep_since && scene->frame->view->maximized != scene->laid_out_maximized) {
 		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
 			"followed (safety cap)");
@@ -1362,7 +1367,7 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 		/* The same box again, sent because the frame's size changed (Wine sends a layout when its frame buffer's size
 		 * changes too): the frame's extent around it is Wine's (N1). */
 		if (extent && !scene->resize) {
-			/* a rounding overhang of 1 (fractional scale) is a margin of 0 */
+			/* a rounding overhang of 1 (any scale but 1) is a margin of 0 */
 			int right = client->x + client->width, bottom = client->y + client->height;
 			scene->frame_width = extent->width > right ? extent->width : right;
 			scene->frame_height = extent->height > bottom ? extent->height : bottom;
@@ -1402,7 +1407,7 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	resize->frame_bottom = round(bottom * ratio);
 	if (extent) {
 		/* N1: the frame Wine commits with this layout, no ratio and no earlier frame (validated to hold the box, but for
-		 * a rounding overhang of 1 at a fractional scale, which is a margin of 0) */
+		 * a rounding overhang of 1 at any scale but 1, which is a margin of 0) */
 		resize->has_extent = true;
 		resize->frame_right = extent->width - client->x - client->width;
 		resize->frame_bottom = extent->height - client->y - client->height;
