@@ -124,6 +124,15 @@ struct wex_window {
 	 * adopted again when the frame is restored, since Wine sends nothing new for a restore to the same box */
 	bool adopt_on_restore;
 	bool extent_warned;   /* an invalid configure_foreign_frame extent was logged for this window */
+	uint32_t told_scale120;   /* the scale the frame surface was last told, in 120ths (0: not known yet) */
+	/* test hook WEX_TEST_STALE_LAYOUT=2: the next configure_foreign_frame is held for 3 s, then processed */
+	bool test_hold;
+	struct wl_event_source *test_hold_timer;
+	struct {
+		bool queued;
+		uint32_t serial, scale;
+		int32_t x, y, width, height, frame_width, frame_height;
+	} test_held;
 };
 
 void wex_window_update_effects(struct wex_window *win);
@@ -161,8 +170,11 @@ void wex_scene_before_apply_geometry(struct view *view,
 /* The frame's logical size for a layout and the scale it is for (configure_foreign_frame, D6 follow-up 1) */
 struct wex_layout_extent {
 	int width, height;
-	float scale;
+	uint32_t scale120;   /* the scale the layout is for, in 120ths (never 0 here) */
 };
+/* D6 follow-up 2: the scale a Wine frame was last told (fractional-scale notify), in 120ths; recorded where wexcomp
+ * notifies it and on the frame's scene buffer's outputs_update (wlroots' own notification) */
+void wex_window_note_scale(struct view *view, float scale);
 /* extent: NULL for configure_foreign (the frame's margins are inferred, as before version 19) */
 bool wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
 	const struct wex_layout_extent *extent);

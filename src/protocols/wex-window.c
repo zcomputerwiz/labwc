@@ -1611,6 +1611,30 @@ handle_wex_window_configure_foreign(struct wl_client *client, struct wl_resource
 		WEX_WINDOW_V1_GROUP_STATUS_ACTIVE : WEX_WINDOW_V1_GROUP_STATUS_NOT_READY);
 }
 
+void
+wex_window_note_scale(struct view *view, float scale)
+{
+	if (view && view->wex_window && scale > 0)
+		view->wex_window->told_scale120 = (uint32_t)lroundf(scale * 120);
+}
+
+static void configure_foreign_frame(struct wex_window *frame, struct wl_resource *resource, uint32_t serial,
+	int32_t x, int32_t y, int32_t width, int32_t height, int32_t frame_width, int32_t frame_height, uint32_t scale);
+
+/* Test hook WEX_TEST_STALE_LAYOUT=2 (D6 follow-up 2): Wine's held layout request is processed 3 s late */
+static int
+test_hold_fired(void *data)
+{
+	struct wex_window *frame = data;
+	if (!frame->test_held.queued) return 0;
+	frame->test_held.queued = false;
+	wlr_log(WLR_ERROR, "wex: test hook: processing the held layout request %u", frame->test_held.serial);
+	configure_foreign_frame(frame, frame->resource, frame->test_held.serial, frame->test_held.x, frame->test_held.y,
+		frame->test_held.width, frame->test_held.height, frame->test_held.frame_width, frame->test_held.frame_height,
+		frame->test_held.scale);
+	return 0;
+}
+
 /* configure_foreign with the frame's extent and scale (version 19, D6 follow-up 1). An extent that does not hold the box,
  * or a scale of 0, is no extent: an extent Wine never paints would only end in the transaction's timeout. */
 static void
@@ -1619,8 +1643,36 @@ handle_wex_window_configure_foreign_frame(struct wl_client *client, struct wl_re
 		int32_t frame_width, int32_t frame_height, uint32_t scale)
 {
 	struct wex_window *frame = wl_resource_get_user_data(resource);
+	if (frame->test_hold && !frame->test_held.queued) {
+		/* test hook WEX_TEST_STALE_LAYOUT=2: hold this request 3 s, so the refused stale layout meets S2's bound */
+		frame->test_hold = false;
+		if (!frame->test_hold_timer)
+			frame->test_hold_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+				frame->manager->server->wl_display), test_hold_fired, frame);
+		if (frame->test_hold_timer) {
+			frame->test_held.queued = true;
+			frame->test_held.serial = serial;
+			frame->test_held.scale = scale;
+			frame->test_held.x = x;
+			frame->test_held.y = y;
+			frame->test_held.width = width;
+			frame->test_held.height = height;
+			frame->test_held.frame_width = frame_width;
+			frame->test_held.frame_height = frame_height;
+			wl_event_source_timer_update(frame->test_hold_timer, 3000);
+			wlr_log(WLR_ERROR, "wex: test hook: holding layout request %u for 3 s", serial);
+			return;
+		}
+	}
+	configure_foreign_frame(frame, resource, serial, x, y, width, height, frame_width, frame_height, scale);
+}
+
+static void
+configure_foreign_frame(struct wex_window *frame, struct wl_resource *resource, uint32_t serial,
+		int32_t x, int32_t y, int32_t width, int32_t height, int32_t frame_width, int32_t frame_height, uint32_t scale)
+{
 	struct wlr_box rect = {x, y, width, height};
-	struct wex_layout_extent extent = {frame_width, frame_height, scale / 120.0f};
+	struct wex_layout_extent extent = {frame_width, frame_height, scale};
 	/* At any scale but 1 the driver maps the box from window-relative coordinates and the extent from absolute ones,
 	 * each edge rounded on its own, so a box with no margin on a side (borderless, fullscreen) can overhang the extent
 	 * by 1, never more (review C2: 853 against 852 at 1.5, 640 against 639 at 2); that margin counts as 0
@@ -3673,6 +3725,7 @@ wex_window_resource_destroy(struct wl_resource *resource)
 		wex_window_drop_thumbnails(win);
 		release_foreign_association(win, false);
 		adopt_clear(win);
+		if (win->test_hold_timer) wl_event_source_remove(win->test_hold_timer);
 		if (win->view) {
 			win->view->wex_window = NULL;
 		}

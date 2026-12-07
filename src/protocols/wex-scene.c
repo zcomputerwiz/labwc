@@ -20,6 +20,10 @@ struct buffer_watch {
 	struct wl_listener destroy;
 	struct wex_scene *owner;
 	struct wl_listener *extra;
+	/* the frame's buffers (root and ring): wlroots' scene tells the surface the scale of a buffer's primary output on
+	 * its outputs_update; recorded as the frame's told scale (D6 follow-up 2). notify NULL: not listening. */
+	struct wl_listener outputs;
+	struct wex_window *frame;
 };
 /* Plain scene buffers retain immutable references. Do not replace buffers on
  * wlr_scene_surface nodes: those own wlroots' mutable-client-buffer bookkeeping.
@@ -44,6 +48,7 @@ struct resize_transaction {
 	bool has_extent;                 /* frame_width/frame_height are Wine's (configure_foreign_frame), not inferred */
 	struct wlr_box wine_client;      /* the client box as Wine asked for it (client follows the native's answer) */
 	bool test_stuck;                 /* test hook WEX_TEST_FRAME_STUCK: the wait after the timeout ignores the frame */
+	bool no_reply;                   /* a refused layout run by S2: Wine had its reply at the refusal (B2) */
 	int frame_x, frame_y, frame_content_x, frame_content_y;
 	int native_content_x, native_content_y;
 	int native_x, native_y;
@@ -88,6 +93,17 @@ struct wex_scene {
 	 * await_timer. */
 	bool await_native;
 	uint32_t await_native_serial, await_group_serial;
+	/* D6 follow-up 2 (BINT-4), S1/S2: a layout for the scale the frame has left, refused and kept (the newest) until a
+	 * transaction begins or refused_timer runs it, 2 s after the first refusal */
+	bool refused;
+	uint32_t refused_serial;
+	struct wlr_box refused_client;
+	struct wex_layout_extent refused_extent;
+	struct wl_event_source *refused_timer;
+	/* test hook WEX_TEST_STALE_LAYOUT: the last layout run with an extent, replayed once after a scale change */
+	bool last_valid, test_replayed;
+	struct wlr_box last_client;
+	struct wex_layout_extent last_extent;
 };
 
 static void resize_rollback(struct wex_scene *scene);
@@ -98,6 +114,26 @@ static void reconfigure_commit(struct wex_scene *scene);
 static bool scene_take_native_size(struct wex_scene *scene, float scale, const char *why);
 static void await_clear(struct wex_scene *scene, const char *why);
 static bool frame_at_extent(struct wex_scene *scene);
+static void refused_clear(struct wex_scene *scene, const char *why);
+static bool scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
+	const struct wex_layout_extent *extent, bool from_bound);
+
+/* Scales are compared in 120ths, never as floats (D6 follow-up 2, B3) */
+static uint32_t
+scale120(float scale)
+{
+	return scale > 0 ? (uint32_t)lroundf(scale * 120) : 0;
+}
+
+/* The scale the frame was last told (wexcomp's notify or wlroots' scene, frame->told_scale120); view->output's until
+ * one is known. "The frame's scale" everywhere in this file (C5, review nit). */
+static float
+frame_scale(struct wex_scene *scene)
+{
+	struct wex_window *frame = scene->frame;
+	if (frame->told_scale120) return frame->told_scale120 / 120.0f;
+	return frame->view && frame->view->output ? frame->view->output->wlr_output->scale : 1;
+}
 
 static struct wlr_scene_buffer *
 find_surface_buffer(struct wlr_scene_node *node, struct wlr_surface *surface)
@@ -125,6 +161,10 @@ buffer_destroyed(struct wl_listener *listener, void *data)
 {
 	struct buffer_watch *watch = wl_container_of(listener, watch, destroy);
 	wl_list_remove(&watch->destroy.link);
+	if (watch->outputs.notify) {
+		wl_list_remove(&watch->outputs.link);
+		watch->outputs.notify = NULL;
+	}
 	watch->buffer = NULL;
 	if (watch->extra && watch->extra->notify) {
 		wl_list_remove(&watch->extra->link);
@@ -133,6 +173,22 @@ buffer_destroyed(struct wl_listener *listener, void *data)
 	if (watch->owner && watch->owner->frame->scene == watch->owner) {
 		wex_window_drop_scene(watch->owner->frame);
 	}
+}
+static void
+frame_outputs_updated(struct wl_listener *listener, void *data)
+{
+	struct buffer_watch *watch = wl_container_of(listener, watch, outputs);
+	if (watch->buffer && watch->buffer->primary_output && watch->frame)
+		watch->frame->told_scale120 = (uint32_t)lroundf(watch->buffer->primary_output->output->scale * 120);
+}
+static void
+watch_frame_outputs(struct buffer_watch *watch, struct wex_window *frame)
+{
+	watch->frame = frame;
+	watch->outputs.notify = frame_outputs_updated;
+	wl_signal_add(&watch->buffer->events.outputs_update, &watch->outputs);
+	if (watch->buffer->primary_output)
+		frame->told_scale120 = (uint32_t)lroundf(watch->buffer->primary_output->output->scale * 120);
 }
 static void
 watch_buffer(struct buffer_watch *watch, struct wlr_scene_buffer *buffer)
@@ -273,8 +329,29 @@ frame_committed(struct wl_listener *listener, void *data)
 			return;
 		}
 	}
-	if (surface->buffer && scene->frame->view->output &&
-			scene->frame->view->output->wlr_output->scale != scene->scale) {
+	if (surface->buffer && scale120(frame_scale(scene)) != scale120(scene->scale)) {
+		/* Test hook (wayland-group-drop-cases.sh STALE, D6 follow-up 2): WEX_TEST_STALE_LAYOUT=1 replays the group's
+		 * last layout request (box, extent, scale) once per scale change, as a Wine that had not processed the change
+		 * would send it (a test serial: Wine ignores its reply); S1 must refuse it. =2 also holds Wine's next request
+		 * for 3 s, so S2 runs the refused one. Unset: nothing. */
+		static int test_stale = -1;
+		static uint32_t test_serial = 0x7f000000u;
+		if (test_stale < 0) {
+			const char *value = getenv("WEX_TEST_STALE_LAYOUT");
+			test_stale = value ? atoi(value) : 0;
+			if (test_stale < 0) test_stale = 0;
+		}
+		if (test_stale > 0 && scene->last_valid && !scene->test_replayed && !scene->resize) {
+			scene->test_replayed = true;
+			if (test_stale == 2) scene->frame->test_hold = true;
+			struct wlr_box client = scene->last_client;
+			struct wex_layout_extent extent = scene->last_extent;
+			wlr_log(WLR_ERROR, "wex: test hook: replaying the last layout (client %d,%d %dx%d, scale %u/120) as %u%s",
+				client.x, client.y, client.width, client.height, extent.scale120, test_serial,
+				test_stale == 2 ? ", holding Wine's next one 3 s" : "");
+			scene_reconfigure(scene->frame, test_serial++, &client, &extent, false);
+			return;
+		}
 		/* An output scale change in progress: the frame's buffers at the new scale keep the old physical size until
 		 * the shell converts the placement (wexshell's wex_scale_changed), smaller or larger than the client box in
 		 * logical units. Keep the group and the ring as they are (and the frame size they match, the transaction's
@@ -385,6 +462,34 @@ wex_scene_withholds_native(struct wex_scene *scene)
 	return scene && scene->await_native;
 }
 
+static bool scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
+	const struct wex_layout_extent *extent, bool from_bound);
+
+/* S2 (D6 follow-up 2): a refused layout is discarded by any transaction (B1: a layout and an interactive resize
+ * alike, resize_begin), by a request for the box the group has, and with the scene */
+static void
+refused_clear(struct wex_scene *scene, const char *why)
+{
+	if (!scene->refused) return;
+	scene->refused = false;
+	if (scene->refused_timer) wl_event_source_timer_update(scene->refused_timer, 0);
+	wlr_log(WLR_ERROR, "wex: refused layout %u discarded: %s", scene->refused_serial, why);
+}
+
+static int
+refused_timer_fired(void *data)
+{
+	struct wex_scene *scene = data;
+	if (!scene->refused || scene->resize) return 0;   /* a transaction runs: it discarded the layout as it began */
+	scene->refused = false;
+	struct wlr_box client = scene->refused_client;
+	struct wex_layout_extent extent = scene->refused_extent;
+	wlr_log(WLR_ERROR, "wex: no layout followed the refused layout %u in 2 s; running it (no second reply)",
+		scene->refused_serial);
+	scene_reconfigure(scene->frame, scene->refused_serial, &client, &extent, true);
+	return 0;
+}
+
 static bool
 frame_at_extent(struct wex_scene *scene)
 {
@@ -486,8 +591,7 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 		}
 		scene->laid_out_maximized = scene->frame->view->maximized;
 		keep_clear(scene);
-		scene->scale = scale > 0 ? scale :
-			scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
+		scene->scale = scale > 0 ? scale : frame_scale(scene);
 		apply_ring(scene);
 		if (right >= 0 && bottom >= 0) {
 			scene->frame_width = scene->client.x + scene->client.width + right;
@@ -505,9 +609,8 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 	scene->laid_out_maximized = scene->frame->view->maximized;
 	keep_clear(scene);
 	/* the scale the layout is for: a timed-out transaction's own (the output may have changed again meanwhile, and the
-	 * next transaction scales the margins from it), else the output's */
-	scene->scale = scale > 0 ? scale :
-		scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
+	 * next transaction scales the margins from it), else the frame's */
+	scene->scale = scale > 0 ? scale : frame_scale(scene);
 	apply_ring(scene);
 	if (right >= 0 && bottom >= 0) {
 		scene->frame_width = scene->client.x + scene->client.width + right;
@@ -593,8 +696,7 @@ native_committed(struct wl_listener *listener, void *data)
 	 * Wine's layout request for that scale arrives (the shell converts the frame first). Keep the group; the request
 	 * runs the layout transaction (wex_scene_reconfigure), which takes the size the client chooses. Dropping it here
 	 * left the native at the other scale's logical place, and the re-adoption cannot move it. */
-	float output_scale = scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
-	if (native->surface->buffer && output_scale != scene->scale &&
+	if (native->surface->buffer && scale120(frame_scale(scene)) != scale120(scene->scale) &&
 			view_get_ssd_mode(native) == LAB_SSD_MODE_NONE &&
 			!(native->ssd_preference == LAB_SSD_PREF_CLIENT && scene->restore_decor != LAB_SSD_MODE_NONE)) {
 		wlr_log(WLR_DEBUG, "Hosted group kept across a scale change: native %dx%d client %dx%d",
@@ -664,7 +766,7 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	scene->client = *client;
 	scene->laid_out_maximized = scene->frame->view->maximized;
 	keep_clear(scene);
-	scene->scale = view->output ? view->output->wlr_output->scale : 1;
+	scene->scale = frame_scale(scene);
 	scene->restore_decor = view_get_ssd_mode(native);
 	watch_buffer(&scene->root, root);
 	watch_buffer(&scene->native_root, native_root);
@@ -690,6 +792,9 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 		node_descriptor_create(&piece->buffer->node, LAB_NODE_DESC_VIEW, view);
 		piece->buffer->point_accepts_input = ring_accepts_input;
 	}
+	/* every buffer of the frame's surface can tell it a scale (wlroots' scene, on its outputs_update) */
+	watch_frame_outputs(&scene->root, frame);
+	for (unsigned i = 0; i < 4; ++i) watch_frame_outputs(&scene->ring[i], frame);
 	scene->restore_parent = native->scene_tree->node.parent;
 	scene->parent_destroy.notify = parent_destroyed;
 	wl_signal_add(&scene->restore_parent->node.events.destroy, &scene->parent_destroy);
@@ -751,6 +856,7 @@ wex_scene_destroy(struct wex_scene *scene)
 	if (scene->native_frame_done.notify) wl_list_remove(&scene->native_frame_done.link);
 	if (scene->root.buffer) {
 		wl_list_remove(&scene->root.destroy.link);
+		if (scene->root.outputs.notify) wl_list_remove(&scene->root.outputs.link);
 		wlr_scene_node_set_enabled(&scene->root.buffer->node, true);
 	}
 	if (scene->native_root.buffer) wl_list_remove(&scene->native_root.destroy.link);
@@ -760,6 +866,7 @@ wex_scene_destroy(struct wex_scene *scene)
 	if (scene->frame->view) wlr_scene_node_set_enabled(&scene->frame->view->scene_tree->node, false);
 	if (scene->keep_timer) wl_event_source_remove(scene->keep_timer);
 	if (scene->await_timer) wl_event_source_remove(scene->await_timer);
+	if (scene->refused_timer) wl_event_source_remove(scene->refused_timer);
 	free(scene);
 }
 
@@ -1014,7 +1121,9 @@ resize_finish(struct wex_scene *scene, uint32_t stage)
 			cancelled ? frame_view->current.x : frame_view->pending.x,
 			cancelled ? frame_view->current.y : frame_view->pending.y);
 	}
-	if (resize->automatic) {
+	if (resize->automatic && resize->no_reply) {
+		wlr_log(WLR_ERROR, "wex: the refused layout %u run by its bound ends (no second reply)", resize->group_serial);
+	} else if (resize->automatic) {
 		wex_window_v1_send_configured_foreign(scene->frame->resource, resize->group_serial,
 			stage == WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE ?
 			WEX_WINDOW_V1_GROUP_STATUS_ACTIVE : WEX_WINDOW_V1_GROUP_STATUS_NOT_READY);
@@ -1290,6 +1399,7 @@ resize_begin(struct wex_scene *scene)
 	 * native: the wait's bound must not rewrite the client box under it, and the transaction tags what follows. */
 	await_clear(scene, "a new transaction");
 	await_native_end(scene, false, false, "is part of a new transaction");
+	refused_clear(scene, "a new transaction");   /* B1 */
 	return resize;
 }
 
@@ -1348,7 +1458,8 @@ reconfigure_commit(struct wex_scene *scene)
 	}
 	scene->laid_out_maximized = scene->frame->view->maximized;
 	keep_clear(scene);
-	scene->scale = scene->frame->view->output ? scene->frame->view->output->wlr_output->scale : 1;
+	scene->scale = resize->scale;   /* the layout's own scale (C5) */
+	scene->test_replayed = false;   /* the stale-layout hook replays once per scale change */
 	scene->native->wex_geometry_serial = resize->group_serial;
 	resize_finish(scene, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE);
 	apply_ring(scene);
@@ -1357,13 +1468,15 @@ reconfigure_commit(struct wex_scene *scene)
 	wex_window_send_foreign_focus(scene->frame);
 }
 
-bool
-wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
-		const struct wex_layout_extent *extent)
+/* from_bound: S2 runs a refused layout (no second refusal, no second reply) */
+static bool
+scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
+		const struct wex_layout_extent *extent, bool from_bound)
 {
 	struct wex_scene *scene = frame->scene;
 	if (!scene) return false;
 	if (wex_scene_matches(scene, client)) {
+		if (!from_bound) refused_clear(scene, "a request for the box the group has");
 		/* The same box again, sent because the frame's size changed (Wine sends a layout when its frame buffer's size
 		 * changes too): the frame's extent around it is Wine's (N1). */
 		if (extent && !scene->resize) {
@@ -1382,9 +1495,34 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	 * interactive pointer grab or another protocol version. */
 	if (scene->resize || client->x < 0 || client->y < 0 || client->width <= 0 || client->height <= 0 ||
 			client->width > 32768 || client->height > 32768) return false;
+	/* S1 (D6 follow-up 2, BINT-4): a layout for the scale the group was laid out at, while the frame has been told
+	 * another since, is for a scale the output has left (Wine made it before it processed the change). It is not run;
+	 * Wine's layout for the new scale follows. Only that pair: a scale that is neither (a frame across two outputs
+	 * whose Wine scale is not the told one) is run, so no disagreement can stall the layouts. S2 bounds it. */
+	uint32_t laid = scale120(scene->scale), told = scale120(frame_scale(scene));
+	if (extent && !from_bound && extent->scale120 == laid && told != laid) {
+		bool first = !scene->refused;
+		scene->refused = true;
+		scene->refused_serial = serial;
+		scene->refused_client = *client;
+		scene->refused_extent = *extent;
+		if (first) {
+			if (!scene->refused_timer)
+				scene->refused_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+					frame->manager->server->wl_display), refused_timer_fired, scene);
+			/* 2 s from the first refusal, not restarted by later ones (a stream of them cannot hold it off) */
+			if (scene->refused_timer) wl_event_source_timer_update(scene->refused_timer, 2000);
+		}
+		wlr_log(WLR_ERROR, "wex: layout %u for scale %u/120 refused: the frame was told %u/120 since the group was laid "
+			"out (client %d,%d %dx%d)%s", serial, extent->scale120, told, client->x, client->y, client->width,
+			client->height, first ? "" : ", replacing the refused one");
+		wex_window_v1_send_configured_foreign(frame->resource, serial, WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
+		return true;
+	}
 	struct resize_transaction *resize = resize_begin(scene);
 	if (!resize) return false;
-	float scale = frame->view->output ? frame->view->output->wlr_output->scale : 1;
+	resize->no_reply = from_bound;
+	float scale = frame_scale(scene);   /* the frame's scale (review nit: the same one S1 reads) */
 	double ratio = scene->scale / scale;
 	/* The frame's margins at the scene's scale, from the last frame size that matched the client box: during an
 	 * output scale change the frame's current buffer can be a transitional one (the old physical size at the new
@@ -1398,8 +1536,14 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	if (right < 0) right = 0;
 	if (bottom < 0) bottom = 0;
 	resize->automatic = true;
-	resize->scale = scale;
+	/* the layout's own scale (C5): the request's, else the frame's */
+	resize->scale = extent ? extent->scale120 / 120.0f : scale;
 	resize->group_serial = serial;
+	if (extent) {   /* for the test hook WEX_TEST_STALE_LAYOUT */
+		scene->last_valid = true;
+		scene->last_client = *client;
+		scene->last_extent = *extent;
+	}
 	resize->client = *client;
 	resize->wine_client = *client;
 	resize->extent_tolerance = scale != scene->scale || scale != (int)scale ? 1 : 0;
@@ -1471,6 +1615,13 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 			abs(frame->view->surface->current.height - resize->frame_height) <= resize->extent_tolerance)
 		resize->frame_seen = true;
 	return true;
+}
+
+bool
+wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
+		const struct wex_layout_extent *extent)
+{
+	return scene_reconfigure(frame, serial, client, extent, false);
 }
 
 void
