@@ -656,6 +656,7 @@ static void handle_manager_set_shell_keys(struct wl_client *client, struct wl_re
 	struct wl_array *keys);
 static void handle_manager_hold_keyboard(struct wl_client *client, struct wl_resource *resource);
 static void handle_manager_release_keyboard(struct wl_client *client, struct wl_resource *resource);
+static void handle_manager_set_frame_events(struct wl_client *client, struct wl_resource *resource, uint32_t enabled);
 
 static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.destroy = handle_manager_destroy,
@@ -670,6 +671,7 @@ static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.release_keyboard = handle_manager_release_keyboard,
 	.set_material = handle_manager_set_material,
 	.get_surface_effects = handle_manager_get_surface_effects,
+	.set_frame_events = handle_manager_set_frame_events,
 };
 
 static void
@@ -1597,7 +1599,31 @@ handle_wex_window_configure_foreign(struct wl_client *client, struct wl_resource
 {
 	struct wex_window *frame = wl_resource_get_user_data(resource);
 	struct wlr_box rect = {x, y, width, height};
-	if (wex_scene_reconfigure(frame, serial, &rect)) return;
+	if (wex_scene_reconfigure(frame, serial, &rect, NULL)) return;
+	commit_foreign_internal(frame, resource, serial, true, &rect);
+	wex_window_v1_send_configured_foreign(resource, serial,
+		frame->scene && wex_scene_matches(frame->scene, &rect) ?
+		WEX_WINDOW_V1_GROUP_STATUS_ACTIVE : WEX_WINDOW_V1_GROUP_STATUS_NOT_READY);
+}
+
+/* configure_foreign with the frame's extent and scale (version 19, D6 follow-up 1). An extent that does not hold the box,
+ * or a scale of 0, is no extent: an extent Wine never paints would only end in the transaction's timeout. */
+static void
+handle_wex_window_configure_foreign_frame(struct wl_client *client, struct wl_resource *resource,
+		uint32_t serial, int32_t x, int32_t y, int32_t width, int32_t height,
+		int32_t frame_width, int32_t frame_height, uint32_t scale)
+{
+	struct wex_window *frame = wl_resource_get_user_data(resource);
+	struct wlr_box rect = {x, y, width, height};
+	struct wex_layout_extent extent = {frame_width, frame_height, scale / 120.0f};
+	bool valid = scale > 0 && frame_width <= 32768 && frame_height <= 32768 &&
+		(int64_t)x + width <= frame_width && (int64_t)y + height <= frame_height;
+	if (!valid && !frame->extent_warned) {
+		frame->extent_warned = true;
+		wlr_log(WLR_ERROR, "wex: configure_foreign_frame with an extent %dx%d (scale %u/120) that does not hold the "
+			"client %d,%d %dx%d; inferring the frame's margins", frame_width, frame_height, scale, x, y, width, height);
+	}
+	if (wex_scene_reconfigure(frame, serial, &rect, valid ? &extent : NULL)) return;
 	commit_foreign_internal(frame, resource, serial, true, &rect);
 	wex_window_v1_send_configured_foreign(resource, serial,
 		frame->scene && wex_scene_matches(frame->scene, &rect) ?
@@ -2676,7 +2702,31 @@ struct wex_manager_bound {
 	struct wl_resource *resource;
 	struct wex_window_manager *manager;
 	struct wl_listener destroy;
+	bool frame_events;   /* set_frame_events(1): a binding at 19 or later receives the frame event */
 };
+
+/* The frame event goes to every binding at 14 to 18 and, from 19 (D6 follow-up 1), only to one that asked for it: the
+ * driver binds 19 for configure_foreign_frame and must not wake up on every frame. */
+static bool
+bound_wants_frames(struct wex_manager_bound *bound)
+{
+	uint32_t version = wl_resource_get_version(bound->resource);
+	return version >= 14 && (version < 19 || bound->frame_events);
+}
+
+static void
+handle_manager_set_frame_events(struct wl_client *client, struct wl_resource *resource, uint32_t enabled)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	struct wex_manager_bound *bound;
+	if (!manager) return;
+	wl_list_for_each(bound, &manager->manager_resources, link) {
+		if (bound->resource == resource) {
+			bound->frame_events = enabled != 0;
+			return;
+		}
+	}
+}
 
 struct wex_thumbnail_record {
 	char dest[32];
@@ -3442,7 +3492,7 @@ wex_window_manager_on_output_commit(struct wex_window_manager *manager, const st
 	bool has_v14 = false;
 	struct wex_manager_bound *bound;
 	wl_list_for_each(bound, &manager->manager_resources, link) {
-		if (wl_resource_get_version(bound->resource) >= 14) {
+		if (bound_wants_frames(bound)) {
 			has_v14 = true;
 			break;
 		}
@@ -3471,7 +3521,7 @@ wex_window_manager_on_output_commit(struct wex_window_manager *manager, const st
 	uint32_t nsec = (uint32_t)now.tv_nsec;
 
 	wl_list_for_each(bound, &manager->manager_resources, link) {
-		if (wl_resource_get_version(bound->resource) >= 14) {
+		if (bound_wants_frames(bound)) {
 			wex_window_manager_v1_send_frame(bound->resource, frame_lo, sec_hi, sec_lo, nsec);
 		}
 	}
@@ -3587,6 +3637,7 @@ static const struct wex_window_v1_interface wex_window_impl = {
 	.set_foreign_focus = handle_wex_window_set_foreign_focus,
 	.uncommit_foreign = handle_wex_window_uncommit_foreign,
 	.configure_foreign = handle_wex_window_configure_foreign,
+	.configure_foreign_frame = handle_wex_window_configure_foreign_frame,
 	.capture_foreign_pointer = handle_wex_window_capture_foreign_pointer,
 	.resize_foreign = handle_wex_window_resize_foreign,
 	.commit_foreign_resize = handle_wex_window_commit_foreign_resize,
@@ -3700,7 +3751,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 18, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 19, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

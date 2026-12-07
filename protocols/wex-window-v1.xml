@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="18">
+  <interface name="wex_window_manager_v1" version="19">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -166,6 +166,8 @@
         CLOCK_MONOTONIC time: the display time of the frame when the output
         backend reports presentation (the wlr_output present event), else the
         time of the commit. The shell uses it as the frame clock of DwmFlush.
+        A manager bound at version 19 or later receives it only after
+        set_frame_events(1); one bound at 14 to 18 receives it always.
       </description>
       <arg name="frame" type="uint" summary="low 32 bits of the frame counter"/>
       <arg name="sec_hi" type="uint"/>
@@ -268,6 +270,17 @@
       <arg name="id" type="new_id" interface="wex_surface_effects_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>
+    <request name="set_frame_events" since="19">
+      <description summary="receive or stop the frame event">
+        A manager bound at version 19 or later receives the frame event only
+        while it has asked for it (enabled 1); 0 stops it. A binding made only
+        to reach version 19 requests (a window's configure_foreign_frame) then
+        costs no wakeup per frame. Idempotent; a binding starts with it off.
+        A client that used the frame event at 14 to 18 and binds 19 or later
+        must call set_frame_events(1), or it stops receiving frame events.
+      </description>
+      <arg name="enabled" type="uint"/>
+    </request>
   </interface>
 
   <interface name="wex_surface_effects_v1" version="1">
@@ -345,10 +358,11 @@
     </request>
   </interface>
 
-  <interface name="wex_window_v1" version="12">
+  <interface name="wex_window_v1" version="19">
     <description summary="window controls interface">
       Provides operations for stacking, layering, shell edge reservation,
-      and direct activation.
+      and direct activation. Its version is the manager's (get_window), as
+      for the foreign window.
     </description>
 
     <enum name="layer">
@@ -633,8 +647,24 @@
       </description>
       <arg name="radius" type="uint" summary="corner radius in pixels (0..32)"/>
     </request>
+    <request name="configure_foreign_frame" since="19">
+      <description summary="numbered commit with the frame's extent and scale">
+        configure_foreign with the frame's logical size for this layout (the
+        size of the frame buffer the client commits with it) and the output
+        scale the layout is for, in 120ths. The server takes the frame's
+        margins around the client rectangle from it instead of inferring them
+        from an earlier frame. An extent that does not hold the rectangle, or
+        a scale of 0, is ignored (the margins are inferred). Replies with
+        configured_foreign.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="x" type="int"/><arg name="y" type="int"/>
+      <arg name="width" type="int"/><arg name="height" type="int"/>
+      <arg name="frame_width" type="int"/><arg name="frame_height" type="int"/>
+      <arg name="scale" type="uint" summary="the scale the layout is for, in 120ths"/>
+    </request>
   </interface>
-  <interface name="wex_foreign_window_v1" version="18">
+  <interface name="wex_foreign_window_v1" version="19">
     <description summary="supplemental native window observation">
       A compositor-generated token identifies a native view for its lifetime,
       across privileged connections. Tokens are never reused for another view.

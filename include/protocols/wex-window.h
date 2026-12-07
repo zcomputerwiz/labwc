@@ -123,6 +123,7 @@ struct wex_window {
 	/* the bound ended an adoption while the frame was minimized (a minimized native need not answer): the group is
 	 * adopted again when the frame is restored, since Wine sends nothing new for a restore to the same box */
 	bool adopt_on_restore;
+	bool extent_warned;   /* an invalid configure_foreign_frame extent was logged for this window */
 };
 
 void wex_window_update_effects(struct wex_window *win);
@@ -157,7 +158,14 @@ bool wex_scene_matches(struct wex_scene *scene, const struct wlr_box *client);
 bool wex_scene_is_resizing(struct wex_scene *scene);
 void wex_scene_before_apply_geometry(struct view *view,
 	int old_width, int old_height, int new_width, int new_height);
-bool wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client);
+/* The frame's logical size for a layout and the scale it is for (configure_foreign_frame, D6 follow-up 1) */
+struct wex_layout_extent {
+	int width, height;
+	float scale;
+};
+/* extent: NULL for configure_foreign (the frame's margins are inferred, as before version 19) */
+bool wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
+	const struct wex_layout_extent *extent);
 void wex_window_drop_scene(struct wex_window *frame);
 /* a drop the compositor decides (not Wine's uncommit, not the native's unmap): the group is adopted again */
 void wex_window_drop_scene_recover(struct wex_window *frame);
