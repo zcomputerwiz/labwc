@@ -227,12 +227,15 @@ wex_window_frame_restored(struct wex_window *frame)
 	}
 	frame->adopt_on_restore = false;
 	struct view *native = frame->foreign ? frame->foreign->view : NULL;
-	if (!native || !frame->view) return;
-	if (native->minimized) view_minimize(native, false);
+	/* a native its client unmapped itself is not waited for: Wine already has DETACHED */
+	if (!native || !frame->view || (!native->mapped && !native->minimized)) return;
 	wlr_log(WLR_ERROR, "wex: frame restored after its adoption ended while minimized; adopting the group again at %d,%d %dx%d",
 		frame->adopt_rect.x, frame->adopt_rect.y, frame->adopt_rect.width, frame->adopt_rect.height);
+	/* pending before the native is restored: the geometry its restore and placement report is its standalone place
+	 * with the group's last size, not an answer (BINT-6, as in wex_window_drop_scene_recover) */
 	adopt_begin(frame);
 	frame->adopt_configure_serial = 0;
+	if (native->minimized) view_minimize(native, false);
 	adopt_converge(frame);
 }
 
