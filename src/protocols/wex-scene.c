@@ -719,6 +719,13 @@ wex_scene_view_minimized(struct view *view, bool minimized)
 	scene->state_sync = true;
 	view_minimize(view == scene->native ? scene->frame->view : scene->native, minimized);
 	scene->state_sync = false;
+	/* Test hook (wayland-group-drop-cases.sh MINDROP=1, BINT-6): WEX_TEST_DROP_MINIMIZED=1 drops the group the
+	 * compositor's way as the frame is minimized; the adoption that follows must end within its 2 s bound and report the
+	 * native's geometry, though the frame is minimized. Unset: nothing happens. */
+	if (minimized && getenv("WEX_TEST_DROP_MINIMIZED")) {
+		wlr_log(WLR_ERROR, "wex: test hook: dropping the hosted group as the frame is minimized");
+		wex_window_drop_scene_recover(scene->frame);
+	}
 }
 
 static void

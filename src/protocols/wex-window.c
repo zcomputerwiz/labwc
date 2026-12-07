@@ -117,6 +117,28 @@ adopt_end(struct wex_window *frame)
 		wex_foreign_window_update(frame->foreign->view);
 }
 
+static int adopt_timeout(void *data);
+
+/* (Re)arms the bound of a pending adoption: 2 s, the same as a layout transaction's */
+static void
+adopt_arm(struct wex_window *frame)
+{
+	if (!frame->adopt_timer)
+		frame->adopt_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+			frame->manager->server->wl_display), adopt_timeout, frame);
+	if (frame->adopt_timer) wl_event_source_timer_update(frame->adopt_timer, 2000);
+}
+
+/* An adoption begins with its bound armed: the native's geometry is withheld while it is pending (BINT-6), so every
+ * pending adoption must end within 2 s (adopt_retry, adopt_end, an uncommit), also one that adopt_converge cannot
+ * configure yet (the native or the frame unmapped, a frame minimized while the group was dropped). */
+static void
+adopt_begin(struct wex_window *frame)
+{
+	frame->adopt_pending = true;
+	adopt_arm(frame);
+}
+
 static void
 release_foreign_association(struct wex_window *frame, bool notify)
 {
@@ -124,6 +146,8 @@ release_foreign_association(struct wex_window *frame, bool notify)
 	if (!foreign) {
 		return;
 	}
+	bool was_pending = frame->adopt_pending && !frame->scene;
+	struct view *native = foreign->view;
 	if (frame->scene) {
 		struct wex_scene *scene = frame->scene;
 		frame->scene = NULL;
@@ -141,6 +165,10 @@ release_foreign_association(struct wex_window *frame, bool notify)
 	foreign->frame = NULL;
 	frame->foreign = NULL;
 	adopt_clear(frame);
+	/* a native that outlives the association has its geometry, withheld while the adoption was pending (BINT-6),
+	 * reported now */
+	if (was_pending && native && native->mapped)
+		wex_foreign_window_update(native);
 	if (notify && frame->view) {
 		wex_window_v1_send_foreign_association(frame->resource,
 			WEX_WINDOW_V1_ASSOCIATION_STATUS_UNBOUND);
@@ -209,10 +237,7 @@ adopt_converge(struct wex_window *frame)
 	frame->adopt_configure_serial = xdg && xdg->toplevel ?
 		wlr_xdg_toplevel_set_size(xdg->toplevel, target.width, target.height) : 0;
 	view_move_resize(native, target);
-	if (!frame->adopt_timer)
-		frame->adopt_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
-			frame->manager->server->wl_display), adopt_timeout, frame);
-	if (frame->adopt_timer) wl_event_source_timer_update(frame->adopt_timer, 2000);
+	adopt_arm(frame);   /* the native has 2 s to answer this configure */
 	wlr_log(WLR_INFO, "wex: native configured to its frame's client box %d,%d %dx%d to adopt the group again",
 		target.x, target.y, target.width, target.height);
 }
@@ -230,7 +255,7 @@ wex_window_drop_scene_recover(struct wex_window *frame)
 		client.x, client.y, client.width, client.height);
 	/* pending before the drop: wex_scene_destroy gives the native its decorations and place back, and the geometry
 	 * that reports is the hosted position with the group's last size, not an answer (BINT-6) */
-	frame->adopt_pending = true;
+	adopt_begin(frame);
 	wex_window_drop_scene(frame);
 	frame->adopt_rect = client;
 	frame->adopt_serial = serial;
@@ -333,15 +358,27 @@ foreign_send_snapshot(struct wex_foreign_window *foreign)
 	foreign->last_hints = hints;
 }
 
+/* BINT-6: a native whose group is being adopted reports no geometry (wex_foreign_window_update_min_version) */
+static bool
+foreign_adopting(struct view *view)
+{
+	return view->wex_foreign_frame && view->wex_foreign_frame->adopt_pending && !view->wex_foreign_frame->scene;
+}
+
 static void
 foreign_constraints_committed(struct wl_listener *listener, void *data)
 {
 	struct wex_foreign_window *foreign = wl_container_of(listener, foreign, constraints_commit);
+	/* the commit may end the adoption first; while it is still pending, new size hints wait (last_hints unchanged)
+	 * for the snapshot the adoption's end sends, since a snapshot carries the withheld geometry too (BINT-6) */
+	if (foreign->frame) adopt_retry(foreign->frame);
+	if (!foreign->view || foreign_adopting(foreign->view)) {
+		return;
+	}
 	struct view_size_hints hints = view_get_size_hints(foreign->view);
 	if (memcmp(&hints, &foreign->last_hints, sizeof(hints))) {
 		foreign_send_snapshot(foreign);
 	}
-	if (foreign->frame) adopt_retry(foreign->frame);
 }
 
 static void
@@ -356,7 +393,7 @@ wex_foreign_window_update_min_version(struct view *view, int min_version)
 	 * for. A shell whose request has waited out its bound (2 s, the same as a layout transaction's) took that rectangle
 	 * for the native's answer and resized a restored frame to the maximized size. The geometry is reported when the
 	 * adoption ends: with the group (adopt_retry, the commit that creates it) or without it (adopt_end). */
-	if (view->wex_foreign_frame && view->wex_foreign_frame->adopt_pending && !view->wex_foreign_frame->scene) {
+	if (foreign_adopting(view)) {
 		return;
 	}
 	struct wex_foreign_window *foreign;
@@ -378,6 +415,8 @@ static void
 foreign_resource_destroy(struct wl_resource *resource)
 {
 	struct wex_foreign_window *foreign = wl_resource_get_user_data(resource);
+	/* off the list first: the release may report the native's geometry to the other foreign windows of its view */
+	wl_list_remove(&foreign->link);
 	if (foreign->frame) {
 		release_foreign_association(foreign->frame, true);
 	}
@@ -385,7 +424,6 @@ foreign_resource_destroy(struct wl_resource *resource)
 		wl_list_remove(&foreign->toplevel_destroy.link);
 		wl_list_remove(&foreign->constraints_commit.link);
 	}
-	wl_list_remove(&foreign->link);
 	free(foreign);
 }
 
@@ -1460,7 +1498,7 @@ commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
 		 * request, and the shell's frame follows that answer. Only a native at another size that can be hosted at
 		 * the box (wex_scene_hostable): one without server decorations whose box is not the whole frame would be
 		 * resized and still never hosted. One that draws its own decorations is left as before BINT-5. */
-		frame->adopt_pending = true;
+		adopt_begin(frame);
 		frame->adopt_rect = *rect;
 		frame->adopt_serial = serial;
 		frame->adopt_has_serial = has_serial;
