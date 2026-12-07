@@ -1621,8 +1621,12 @@ handle_wex_window_configure_foreign_frame(struct wl_client *client, struct wl_re
 	struct wex_window *frame = wl_resource_get_user_data(resource);
 	struct wlr_box rect = {x, y, width, height};
 	struct wex_layout_extent extent = {frame_width, frame_height, scale / 120.0f};
+	/* At a fractional scale the driver maps the box from window-relative coordinates and the extent from absolute ones,
+	 * each edge rounded on its own, so a box with no margin on a side (borderless, fullscreen) can overhang the extent
+	 * by 1 (review C2: 853 against 852 at 1.5); that margin counts as 0 (wex_scene_reconfigure clamps it). */
+	int slack = scale % 120 ? 1 : 0;
 	bool valid = scale > 0 && frame_width <= 32768 && frame_height <= 32768 &&
-		(int64_t)x + width <= frame_width && (int64_t)y + height <= frame_height;
+		(int64_t)x + width <= (int64_t)frame_width + slack && (int64_t)y + height <= (int64_t)frame_height + slack;
 	if (!valid && !frame->extent_warned) {
 		frame->extent_warned = true;
 		wlr_log(WLR_ERROR, "wex: configure_foreign_frame with an extent %dx%d (scale %u/120) that does not hold the "

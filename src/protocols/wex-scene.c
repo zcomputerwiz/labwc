@@ -398,8 +398,16 @@ static int
 await_timer_fired(void *data)
 {
 	struct wex_scene *scene = data;
+	if (scene->resize) return 0;   /* a transaction runs (it ended the waits as it began; review C1) */
 	await_native_end(scene, true, false, "did not answer in 2 s; its geometry is reported");
 	if (!scene->await_extent) return 0;
+	/* A frame minimized during the wait commits nothing until it is restored (the driver runs no layouts while
+	 * minimized): clipping now would ask the shell to follow a frame that is not running layouts (review C4). The
+	 * wait ends without the clip; the restore's layout settles the frame. */
+	if (scene->frame->view->minimized) {
+		await_clear(scene, "the frame is minimized; no clip");
+		return 0;
+	}
 	struct wlr_surface *surface = scene->frame->view->surface;
 	wlr_log(WLR_ERROR, "wex: the frame did not reach the extent %dx%d its layout announced in 2 s (frame %dx%d, "
 		"client %d,%d %dx%d); clipping the group to the frame", scene->frame_width, scene->frame_height,
@@ -514,6 +522,7 @@ static int
 keep_timer_fired(void *data)
 {
 	struct wex_scene *scene = data;
+	if (scene->resize) return 0;   /* a transaction runs and records the state itself (the same gap as review C1) */
 	if (scene->keep_since && scene->frame->view->maximized != scene->laid_out_maximized) {
 		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
 			"followed (safety cap)");
@@ -770,6 +779,12 @@ wex_scene_latest_client(struct wex_scene *scene, struct wlr_box *client, uint32_
 	if (scene->resize && scene->resize->automatic) {
 		*client = scene->resize->client;
 		*serial = scene->resize->group_serial;
+		*has_serial = true;
+	} else if (scene->await_native) {
+		/* a layout kept before its native answered: the box is that layout's, and so is the serial (the native's
+		 * still names the previous layout until it answers; review C3) */
+		*client = scene->client;
+		*serial = scene->await_group_serial;
 		*has_serial = true;
 	} else {
 		*client = scene->client;
@@ -1266,6 +1281,10 @@ resize_begin(struct wex_scene *scene)
 	resize->frame_done.notify = resize_frame_done;
 	wl_signal_add(&resize->native.node->events.frame_done, &resize->frame_done);
 	scene->resize = resize;
+	/* Any transaction, a layout or an interactive resize (review C1), supersedes a wait for a kept layout's frame or
+	 * native: the wait's bound must not rewrite the client box under it, and the transaction tags what follows. */
+	await_clear(scene, "a new transaction");
+	await_native_end(scene, false, false, "is part of a new transaction");
 	return resize;
 }
 
@@ -1343,8 +1362,10 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 		/* The same box again, sent because the frame's size changed (Wine sends a layout when its frame buffer's size
 		 * changes too): the frame's extent around it is Wine's (N1). */
 		if (extent && !scene->resize) {
-			scene->frame_width = extent->width;
-			scene->frame_height = extent->height;
+			/* a rounding overhang of 1 (fractional scale) is a margin of 0 */
+			int right = client->x + client->width, bottom = client->y + client->height;
+			scene->frame_width = extent->width > right ? extent->width : right;
+			scene->frame_height = extent->height > bottom ? extent->height : bottom;
 			scene->extent_known = true;
 			if (scene->await_extent && !scene->await_stuck && frame_at_extent(scene))
 				await_clear(scene, "the frame is at the extent of the same layout sent again");
@@ -1358,8 +1379,6 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 			client->width > 32768 || client->height > 32768) return false;
 	struct resize_transaction *resize = resize_begin(scene);
 	if (!resize) return false;
-	await_clear(scene, "a new layout");   /* it supersedes the wait for the previous one's frame */
-	await_native_end(scene, false, false, "is asked for a new layout");
 	float scale = frame->view->output ? frame->view->output->wlr_output->scale : 1;
 	double ratio = scene->scale / scale;
 	/* The frame's margins at the scene's scale, from the last frame size that matched the client box: during an
@@ -1382,10 +1401,13 @@ wex_scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wl
 	resize->frame_right = round(right * ratio);
 	resize->frame_bottom = round(bottom * ratio);
 	if (extent) {
-		/* N1: the frame Wine commits with this layout, no ratio and no earlier frame (validated to hold the box) */
+		/* N1: the frame Wine commits with this layout, no ratio and no earlier frame (validated to hold the box, but for
+		 * a rounding overhang of 1 at a fractional scale, which is a margin of 0) */
 		resize->has_extent = true;
 		resize->frame_right = extent->width - client->x - client->width;
 		resize->frame_bottom = extent->height - client->y - client->height;
+		if (resize->frame_right < 0) resize->frame_right = 0;
+		if (resize->frame_bottom < 0) resize->frame_bottom = 0;
 	}
 	resize->frame_width = client->x + client->width + resize->frame_right;
 	resize->frame_height = client->y + client->height + resize->frame_bottom;
