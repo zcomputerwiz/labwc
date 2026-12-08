@@ -92,6 +92,11 @@ struct wex_scene {
 	/* D6 follow-up 2 (BINT-4), S1/S2: a layout for the scale the frame has left, refused and kept (the newest) until a
 	 * transaction begins or refused_timer runs it, 4 s after the first refusal */
 	uint32_t laid_told120;   /* the frame's scale when the group was laid out for scene->scale (scene_lay_scale) */
+	/* review S3: a change of the frame's scale that no layout follows (a window dragged across outputs: Wine's scale
+	 * and its mapped box stay, so Wine sends nothing) ends after 4 s, armed by the commit branches, disarmed by
+	 * scene_lay_scale */
+	struct wl_event_source *change_timer;
+	bool change_armed;
 	bool refused;
 	uint32_t refused_serial;
 	struct wlr_box refused_client;
@@ -112,8 +117,11 @@ static bool scene_take_native_size(struct wex_scene *scene, float scale, const c
 static void await_clear(struct wex_scene *scene, const char *why);
 static bool frame_at_extent(struct wex_scene *scene);
 static void refused_clear(struct wex_scene *scene, const char *why);
+static void apply_ring(struct wex_scene *scene);
 static bool scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_box *client,
 	const struct wex_layout_extent *extent, bool from_bound);
+
+static bool test_scale_late_on;   /* test hook WEX_TEST_FRAME_SCALE_LATE: on after the first completed layout */
 
 /* Scales are compared in 120ths, never as floats (D6 follow-up 2, B3) */
 static uint32_t
@@ -143,6 +151,16 @@ frame_scale(struct wex_scene *scene)
 		if (test_scale < 0) test_scale = 0;
 	}
 	if (test_scale > 0) return test_scale / 120.0f;
+	/* WEX_TEST_FRAME_SCALE_LATE=<120ths> (FRAMESCALE_LATE, review S3): the same, but only once a layout transaction
+	 * has completed (test_scale_late_on), so the group is laid out at the real scale and the frame's scale then changes
+	 * with no layout from Wine, as a window dragged across outputs */
+	static int test_late = -1;
+	if (test_late < 0) {
+		const char *value = getenv("WEX_TEST_FRAME_SCALE_LATE");
+		test_late = value ? atoi(value) : 0;
+		if (test_late < 0) test_late = 0;
+	}
+	if (test_late > 0 && test_scale_late_on) return test_late / 120.0f;
 	if (!view) return frame->last_scale120 ? frame->last_scale120 / 120.0f : 1;
 	struct server *server = view->server;
 	struct output *output;
@@ -173,6 +191,11 @@ scene_lay_scale(struct wex_scene *scene, float scale)
 {
 	scene->scale = scale;
 	scene->laid_told120 = scale120(frame_scale(scene));
+	if (scene->change_armed) {
+		scene->change_armed = false;
+		if (scene->change_timer) wl_event_source_timer_update(scene->change_timer, 0);
+		wlr_log(WLR_ERROR, "wex: a layout followed the frame's scale change (%u/120)", scene->laid_told120);
+	}
 }
 
 /* the frame's scale changed since the group was laid out: a scale change in progress */
@@ -180,6 +203,37 @@ static bool
 frame_scale_changed(struct wex_scene *scene)
 {
 	return scale120(frame_scale(scene)) != scene->laid_told120;
+}
+
+/* S3: no layout followed the frame's scale change in 4 s. A transaction or a refused layout records the scale itself;
+ * otherwise the group keeps Wine's scale and takes the frame's current one, and the frame's commits apply again. */
+static int
+change_timer_fired(void *data)
+{
+	struct wex_scene *scene = data;
+	scene->change_armed = false;
+	if (scene->resize || scene->refused || !frame_scale_changed(scene)) return 0;
+	wlr_log(WLR_ERROR, "wex: no layout followed the frame's scale change in 4 s (frame %u/120, laid out at %u/120 for "
+		"%u/120); the frame's commits apply again", scale120(frame_scale(scene)), scene->laid_told120,
+		scale120(scene->scale));
+	scene_lay_scale(scene, scene->scale);
+	apply_ring(scene);
+	if (scene->frame->view && scene->frame->view->output)
+		wlr_output_schedule_frame(scene->frame->view->output->wlr_output);
+	return 0;
+}
+
+/* armed when a commit branch first finds the change with no transaction and no refused layout pending */
+static void
+change_arm(struct wex_scene *scene)
+{
+	if (scene->change_armed || scene->resize || scene->refused) return;
+	if (!scene->change_timer)
+		scene->change_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+			scene->frame->manager->server->wl_display), change_timer_fired, scene);
+	if (!scene->change_timer) return;
+	scene->change_armed = true;
+	wl_event_source_timer_update(scene->change_timer, 4000);
 }
 
 static struct wlr_scene_buffer *
@@ -357,6 +411,7 @@ frame_committed(struct wl_listener *listener, void *data)
 		}
 	}
 	if (surface->buffer && frame_scale_changed(scene)) {
+		change_arm(scene);   /* S3: bounded when no layout follows */
 		/* Test hook (wayland-group-drop-cases.sh STALE, D6 follow-up 2): WEX_TEST_STALE_LAYOUT=1 replays the group's
 		 * last layout request (box, extent, scale) once per scale change, as a Wine that had not processed the change
 		 * would send it (a test serial: Wine ignores its reply); S1 must refuse it. =2 also holds Wine's next request
@@ -742,6 +797,7 @@ native_committed(struct wl_listener *listener, void *data)
 			!(native->ssd_preference == LAB_SSD_PREF_CLIENT && scene->restore_decor != LAB_SSD_MODE_NONE)) {
 		wlr_log(WLR_DEBUG, "Hosted group kept across a scale change: native %dx%d client %dx%d",
 			native->current.width, native->current.height, scene->client.width, scene->client.height);
+		change_arm(scene);   /* S3: bounded when no layout follows */
 		return;
 	}
 	if (!native->surface->buffer || native->current.width != scene->client.width ||
@@ -904,6 +960,7 @@ wex_scene_destroy(struct wex_scene *scene)
 	if (scene->keep_timer) wl_event_source_remove(scene->keep_timer);
 	if (scene->await_timer) wl_event_source_remove(scene->await_timer);
 	if (scene->refused_timer) wl_event_source_remove(scene->refused_timer);
+	if (scene->change_timer) wl_event_source_remove(scene->change_timer);
 	free(scene);
 }
 
@@ -1496,9 +1553,28 @@ reconfigure_commit(struct wex_scene *scene)
 	scene->laid_out_maximized = scene->frame->view->maximized;
 	keep_clear(scene);
 	scene_lay_scale(scene, resize->scale);   /* the layout's own scale (C5), with the frame's now (R1) */
+	bool test_arm = false;
+	/* WEX_TEST_FRAME_SCALE_LATE_AT=k: the switch comes after the k-th completed layout (default the first), so a run can
+	 * put it where no layout follows within 4 s and the change's own bound must end it */
+	static int test_late_at = -1, test_completed;
+	if (test_late_at < 0) {
+		const char *value = getenv("WEX_TEST_FRAME_SCALE_LATE_AT");
+		test_late_at = value ? atoi(value) : 1;
+		if (test_late_at < 1) test_late_at = 1;
+	}
+	if (!test_scale_late_on && getenv("WEX_TEST_FRAME_SCALE_LATE") && ++test_completed >= test_late_at) {
+		test_scale_late_on = true;
+		wlr_log(WLR_ERROR, "wex: test hook: the frame's scale is %s/120 from now on", getenv("WEX_TEST_FRAME_SCALE_LATE"));
+		test_arm = true;   /* armed below, once the transaction has ended */
+	}
 	scene->test_replayed = false;   /* the stale-layout hook replays once per scale change */
 	scene->native->wex_geometry_serial = resize->group_serial;
 	resize_finish(scene, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE);
+	if (test_arm) {
+		/* test hook WEX_TEST_FRAME_SCALE_LATE: as the commit a dragged frame makes would, the change's bound starts */
+		test_arm = false;
+		change_arm(scene);
+	}
 	apply_ring(scene);
 	wex_scene_view_moved(scene->frame->view);
 	wex_foreign_window_update(scene->native);
@@ -1515,10 +1591,15 @@ scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_bo
 	/* S1's pair (D6 follow-up 2, BINT-4; review R1): a layout for the scale the group was laid out at, while the frame's
 	 * scale has changed since. A change, not a mismatch: a frame whose Wine scale persistently differs (a window across
 	 * two outputs) costs at most one S2 run per crossing, after which the scales are recorded together again. */
+	/* Never a layout for a maximized state change (a maximize or restore waiting for its layout): holding one for S2 let
+	 * the maximized-state cap (2 s) take the native's size with the wrong state first (found with FRAMESCALE_LATE: the
+	 * restore came back at the maximized size). BINT-4's stale layouts come with the state unchanged. */
 	uint32_t laid = scale120(scene->scale);
-	bool stale = extent && !from_bound && extent->scale120 == laid && frame_scale_changed(scene);
+	bool stale = extent && !from_bound && extent->scale120 == laid && frame_scale_changed(scene) &&
+		scene->frame->view && scene->frame->view->maximized == scene->laid_out_maximized;
 	if (wex_scene_matches(scene, client)) {
-		if (!from_bound) refused_clear(scene, "a request for the box the group has");
+		/* a stale same-box layout says nothing new: a refused newer one stays for S2 (review S3) */
+		if (!from_bound && !stale) refused_clear(scene, "a request for the box the group has");
 		/* The same box again, sent because the frame's size changed (Wine sends a layout when its frame buffer's size
 		 * changes too, and on a scale change that leaves the mapped rectangle as it was): the frame's extent around it
 		 * and the scale it is for are Wine's (N1; review R2: a same-box layout for the new scale ends the scale change in
