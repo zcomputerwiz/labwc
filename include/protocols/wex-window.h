@@ -124,7 +124,7 @@ struct wex_window {
 	 * adopted again when the frame is restored, since Wine sends nothing new for a restore to the same box */
 	bool adopt_on_restore;
 	bool extent_warned;   /* an invalid configure_foreign_frame extent was logged for this window */
-	uint32_t told_scale120;   /* the frame's last scale (its largest overlap, wex-scene.c frame_scale), 120ths; 0: none */
+	uint32_t last_scale120;   /* the frame's last scale (its largest overlap, wex-scene.c frame_scale), 120ths; 0: none */
 	/* test hook WEX_TEST_STALE_LAYOUT=2: the next configure_foreign_frame is held for 3 s, then processed */
 	bool test_hold;
 	struct wl_event_source *test_hold_timer;
