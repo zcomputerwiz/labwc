@@ -1364,7 +1364,7 @@ resize_configure(struct wex_scene *scene, uint32_t stage)
 	 * snapped). No configure is sent; the transaction waits for the frame only. A native that still owes an answer to an
 	 * earlier configure is not at its answer, so the condition is strict. Layouts only: an interactive resize or a
 	 * rollback always configures. */
-	if (resize->automatic && !resize->rollback && xdg && xdg->surface && scene->native->surface->buffer &&
+	if (resize->automatic && !resize->rollback && xdg && scene->native->surface->buffer &&
 			wl_list_empty(&xdg->configure_list) && !xdg->configure_idle &&
 			scene->native->current.width == resize->requested.width &&
 			scene->native->current.height == resize->requested.height) {
