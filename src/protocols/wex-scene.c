@@ -1057,6 +1057,27 @@ wex_scene_view_moved(struct view *view)
 		view->wex_foreign_frame ? view->wex_foreign_frame->scene : NULL;
 	if (!scene) return;
 	if (scene->resize) {
+		/* RESNAP review (a'): the frame moved during a layout (a restore's move arrives while its layout runs). The native's
+		 * logical place moves with it: its place after the transaction, the frame's pending position plus the layout's
+		 * client offset, so what it reports (its answer, untagged) is on screen where the frame puts it, and the shell can
+		 * follow its size within the transaction. Assigned directly, as wex_scene_destroy does: view_move would move the
+		 * held scene nodes. Interactive transactions keep theirs (the edges and the answer place them). */
+		struct resize_transaction *resize = scene->resize;
+		if (resize->automatic && view == scene->frame->view) {
+			struct wlr_box geometry = {0};
+			wlr_xdg_surface_get_geometry(xdg_surface_from_view(view), &geometry);
+			int x = view->pending.x + resize->client.x - geometry.x;
+			int y = view->pending.y + resize->client.y - geometry.y;
+			if (resize->requested.x != x || resize->requested.y != y) {
+				struct view *native = scene->native;
+				resize->requested.x = resize->actual.x = x;
+				resize->requested.y = resize->actual.y = y;
+				native->current.x = native->pending.x = x;
+				native->current.y = native->pending.y = y;
+				/* after the answer, the place changed under it: one update (before it, the answer's commit sends it) */
+				if (resize->ready) wex_foreign_window_update(native);
+			}
+		}
 		resize_hold(scene);
 		return;
 	}
@@ -1337,6 +1358,26 @@ resize_configure(struct wex_scene *scene, uint32_t stage)
 	 * explicitly also sends a fresh configure for same-sized rollback requests.
 	 * XWayland instead confirms its configured size with a surface commit. */
 	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(scene->native->surface);
+	/* RESNAP review (b): a layout that asks the native for the size it already has, with no configure of ours outstanding
+	 * (none sent and unacknowledged, none scheduled), has its answer already: the native has nothing new to commit, and
+	 * waiting for a commit ended such a transaction in its timeout (the second and third layouts of a restore whose native
+	 * snapped). No configure is sent; the transaction waits for the frame only. A native that still owes an answer to an
+	 * earlier configure is not at its answer, so the condition is strict. Layouts only: an interactive resize or a
+	 * rollback always configures. */
+	if (resize->automatic && !resize->rollback && xdg && xdg->surface && scene->native->surface->buffer &&
+			wl_list_empty(&xdg->configure_list) && !xdg->configure_idle &&
+			scene->native->current.width == resize->requested.width &&
+			scene->native->current.height == resize->requested.height) {
+		resize->configure_serial = xdg->current.configure_serial;
+		view_move_resize(scene->native, resize->requested);
+		resize->acknowledged = resize->ready = true;
+		resize->actual = resize->requested;
+		wlr_log(WLR_ERROR, "wex: layout %u asks the native for its own size %dx%d: answered at once, no configure",
+			resize->group_serial, resize->requested.width, resize->requested.height);
+		wl_event_source_timer_update(resize->timeout, 2000);
+		resize_hold(scene);
+		return;
+	}
 	resize->configure_serial = xdg ? wlr_xdg_toplevel_set_size(
 		xdg->toplevel, resize->requested.width, resize->requested.height) : 0;
 	view_move_resize(scene->native, resize->requested);
@@ -1742,6 +1783,8 @@ scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_bo
 			abs(frame->view->surface->current.width - resize->frame_width) <= resize->extent_tolerance &&
 			abs(frame->view->surface->current.height - resize->frame_height) <= resize->extent_tolerance)
 		resize->frame_seen = true;
+	/* RESNAP review (b): a native answered at once and a frame already at its size: nothing else will commit */
+	if (resize->ready && resize->frame_seen) reconfigure_commit(scene);
 	return true;
 }
 
