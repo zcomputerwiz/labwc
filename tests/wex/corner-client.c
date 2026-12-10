@@ -14,15 +14,6 @@
 #include "xx-zones-v1-client-protocol.h"
 #include "wex-window-v1-client-protocol.h"
 
-static volatile sig_atomic_t g_running = 1;
-
-static void
-sig_handler(int sig)
-{
-	(void)sig;
-	g_running = 0;
-}
-
 static void
 barrier_signal_and_wait(const char *dir, const char *signal_file, const char *wait_file)
 {
@@ -1661,8 +1652,7 @@ test_content_type(const char *normal_socket)
 int
 main(int argc, char **argv)
 {
-	signal(SIGINT, sig_handler);
-	signal(SIGTERM, sig_handler);
+	wex_install_signal_handlers();
 
 	const char *socket_name = "wex-shell-0";
 	const char *normal_socket = "wayland-0";

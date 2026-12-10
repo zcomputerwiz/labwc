@@ -11,20 +11,10 @@
 #include "shm-common.h"
 #include "pointer-warp-v1-client-protocol.h"
 
-static volatile sig_atomic_t g_running = 1;
-
-static void
-sig_handler(int sig)
-{
-	(void)sig;
-	g_running = 0;
-}
-
 int
 main(int argc, char **argv)
 {
-	signal(SIGINT, sig_handler);
-	signal(SIGTERM, sig_handler);
+	wex_install_signal_handlers();
 
 	const char *socket_name = NULL;
 	int target_x = 120;

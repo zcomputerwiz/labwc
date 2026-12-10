@@ -31,77 +31,9 @@ chmod 700 "$XDG_RUNTIME_DIR"
 export WAYLAND_DISPLAY="wayland-0"
 export WEX_SHELL_SOCKET="wex-shell-0"
 
-CONFIG_DIR="$XDG_RUNTIME_DIR/labwc-cfg"
-mkdir -p "$CONFIG_DIR"
-cat << 'EOF' > "$CONFIG_DIR/rc.xml"
-<?xml version="1.0"?>
-<labwc_config>
-  <core>
-    <decoration>none</decoration>
-  </core>
-  <placement>
-    <policy>center</policy>
-  </placement>
-</labwc_config>
-EOF
-# the compositor's X display, for the XWayland checks (the autostart runs with the compositor's DISPLAY)
-cat << EOF > "$CONFIG_DIR/autostart"
-echo "\$DISPLAY" > "$XDG_RUNTIME_DIR/xdisplay"
-EOF
-
-echo "Starting labwc compositor in headless mode (1280x800)..."
-"$BUILD_DIR/labwc" -C "$CONFIG_DIR" > "$XDG_RUNTIME_DIR/labwc.log" 2>&1 &
-COMPOSITOR_PID=$!
-
-cleanup() {
-    echo "Stopping compositor (PID $COMPOSITOR_PID)..."
-    kill "$COMPOSITOR_PID" 2>/dev/null || true
-    wait "$COMPOSITOR_PID" 2>/dev/null || true
-    cp "$XDG_RUNTIME_DIR/labwc.log" "$OUT_DIR/compositor.log"
-    rm -rf "$XDG_RUNTIME_DIR"
-}
-trap cleanup EXIT
-
-# Wait for sockets
-SOCKET_READY=0
-for i in {1..50}; do
-    if [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && [ -S "$XDG_RUNTIME_DIR/wex-shell-0" ]; then
-        SOCKET_READY=1
-        break
-    fi
-    sleep 0.1
-done
-
-if [ "$SOCKET_READY" -ne 1 ]; then
-    echo "ERROR: Compositor sockets failed to appear in $XDG_RUNTIME_DIR!"
-    cat "$XDG_RUNTIME_DIR/labwc.log"
-    exit 1
-fi
-echo "Compositor is ready. Sockets: wayland-0 and wex-shell-0 active."
-sleep 0.5
-
-# Configure output to 1280x800 as specified in work order (output management is for the private socket only)
-WAYLAND_DISPLAY=wex-shell-0 wlr-randr --output HEADLESS-1 --custom-mode 1280x800 || true
-sleep 0.5
-
-TESTS_PASSED=0
-TESTS_FAILED=0
-
-run_check() {
-    local name="$1"
-    shift
-    echo "----------------------------------------------------------"
-    echo " Running test: $name"
-    echo "----------------------------------------------------------"
-    if "$@"; then
-        echo " [PASS] $name"
-        TESTS_PASSED=$((TESTS_PASSED + 1))
-    else
-        echo " [FAIL] $name"
-        TESTS_FAILED=$((TESTS_FAILED + 1))
-        exit 1
-    fi
-}
+. "$SCRIPT_DIR/lib.sh"
+wex_write_config xdisplay
+wex_start_compositor ""
 
 # TEST 1: Socket Privileges & Isolation
 run_check "Socket Isolation (wex_window_manager_v1 privileged)" \

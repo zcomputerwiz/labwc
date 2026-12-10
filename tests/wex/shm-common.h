@@ -4,6 +4,7 @@
 #define WEX_SHM_COMMON_H
 
 #include <stdbool.h>
+#include <signal.h>
 #include <stdint.h>
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
@@ -90,5 +91,9 @@ bool wex_window_init(struct wex_window_obj *win, struct wex_context *ctx,
 	const char *title, int width, int height, uint32_t color);
 void wex_window_finish(struct wex_window_obj *win);
 void wex_window_commit_buffer(struct wex_window_obj *win);
+
+/* Cleared by SIGINT/SIGTERM once wex_install_signal_handlers() has been called: the test clients loop on it. */
+extern volatile sig_atomic_t wex_running;
+void wex_install_signal_handlers(void);
 
 #endif /* WEX_SHM_COMMON_H */

@@ -12,20 +12,11 @@
 #include "xx-zones-v1-client-protocol.h"
 #include "wex-window-v1-client-protocol.h"
 
-static volatile sig_atomic_t g_running = 1;
-
-static void
-sig_handler(int sig)
-{
-	(void)sig;
-	g_running = 0;
-}
-
 static void
 wait_loop(struct wex_context *ctx, int seconds)
 {
 	int elapsed = 0;
-	while (g_running && elapsed < seconds) {
+	while (wex_running && elapsed < seconds) {
 		struct pollfd pfd = {
 			.fd = wl_display_get_fd(ctx->display),
 			.events = POLLIN,
@@ -168,8 +159,7 @@ do_check_sockets(const char *normal_sock, const char *priv_sock)
 int
 main(int argc, char **argv)
 {
-	signal(SIGINT, sig_handler);
-	signal(SIGTERM, sig_handler);
+	wex_install_signal_handlers();
 
 	const char *socket_name = "wex-shell-0";
 	const char *normal_socket = "wayland-0";

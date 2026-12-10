@@ -629,3 +629,19 @@ wex_window_finish(struct wex_window_obj *win)
 	}
 	memset(win, 0, sizeof(*win));
 }
+
+volatile sig_atomic_t wex_running = 1;
+
+static void
+sig_handler(int sig)
+{
+	(void)sig;
+	wex_running = 0;
+}
+
+void
+wex_install_signal_handlers(void)
+{
+	signal(SIGINT, sig_handler);
+	signal(SIGTERM, sig_handler);
+}
