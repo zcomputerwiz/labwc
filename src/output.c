@@ -111,28 +111,37 @@ output_apply_gamma(struct output *output)
  * WineExplorer, B150: WEX_FRAME_TRACE=1 logs the first events of an output's frame loop (output enabled, the frame
  * signal, the render's commit, the output's commit event and the present event: the page flip) with CLOCK_MONOTONIC
  * times, the clock of /proc/uptime, so that the time of a screenshot can be set against the first commit and the first
- * flip. The first 12 of each kind are logged, then every 120th. Off unless the variable is set (and not 0).
+ * flip. The first 12 of each kind of each output are logged, then every 120th; WEX_FRAME_TRACE=all logs every event, and a
+ * number above 1 logs every Nth after the first 12 (a screenshot taken minutes after the start is then in the trace).
+ * Off unless the variable is set (and not 0).
  */
 enum wex_trace_kind {
 	WEX_TRACE_ENABLE, WEX_TRACE_FRAME, WEX_TRACE_RENDER, WEX_TRACE_COMMIT, WEX_TRACE_PRESENT, WEX_TRACE_KINDS
 };
+_Static_assert(WEX_TRACE_KINDS == 5, "struct output.frame_trace_counts (labwc.h) holds one count per kind");
 
 static void
 wex_frame_trace(struct output *output, enum wex_trace_kind kind, const char *detail)
 {
 	static int enabled = -1;
-	static unsigned int counts[WEX_TRACE_KINDS];
+	static unsigned int every = 120;
 	static const char *const names[WEX_TRACE_KINDS] = { "enable", "frame", "render", "commit", "present" };
 
 	if (enabled < 0) {
 		const char *value = getenv("WEX_FRAME_TRACE");
 		enabled = value && *value && strcmp(value, "0") != 0;
+		if (enabled && !strcmp(value, "all")) {
+			every = 1;
+		} else if (enabled && atoi(value) > 1) {
+			every = atoi(value);
+		}
 	}
 	if (!enabled) {
 		return;
 	}
-	unsigned int n = ++counts[kind];
-	if (n > 12 && (n % 120) != 0) {
+	/* counted per output: one counter for all of them left the second output without its first events */
+	unsigned int n = ++output->frame_trace_counts[kind];
+	if (n > 12 && (n % every) != 0) {
 		return;
 	}
 	struct timespec now = { 0 };

@@ -452,6 +452,7 @@ struct output {
 		uint32_t next;
 		uint32_t ring_ms_x10[1024];	/* intervals in 0.1 ms */
 	} frame_stats;
+	uint32_t frame_trace_counts[5];	/* WEX_FRAME_TRACE: events of each kind seen on this output (see wex_frame_trace) */
 	uint32_t refresh_nsec;
 	struct wl_event_source *repaint_timer;
 
