@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <time.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -120,14 +121,30 @@ adopt_end(struct wex_window *frame)
 
 static int adopt_timeout(void *data);
 
-/* (Re)arms the bound of a pending adoption: 2 s, the same as a layout transaction's */
+/* Every pending adoption ends within ADOPT_CAP_MS of its beginning, however often adopt_converge re-arms the 2 s bound
+ * (it does at each configure it sends): a Wine that resent the same box without end, or a native that answered every
+ * configure with a size that never matched, would otherwise hold the native's geometry back for good (BINT-6 note). */
+#define ADOPT_CAP_MS 10000
+
+static int64_t
+adopt_now_ms(void)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* (Re)arms the bound of a pending adoption: 2 s, the same as a layout transaction's, and never beyond the hard cap */
 static void
 adopt_arm(struct wex_window *frame)
 {
 	if (!frame->adopt_timer)
 		frame->adopt_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
 			frame->manager->server->wl_display), adopt_timeout, frame);
-	if (frame->adopt_timer) wl_event_source_timer_update(frame->adopt_timer, 2000);
+	if (!frame->adopt_timer) return;
+	int64_t left = frame->adopt_begin_ms + ADOPT_CAP_MS - adopt_now_ms();
+	if (left < 1) left = 1;
+	wl_event_source_timer_update(frame->adopt_timer, left < 2000 ? (int)left : 2000);
 }
 
 /* An adoption begins with its bound armed: the native's geometry is withheld while it is pending (BINT-6), so every
@@ -136,6 +153,7 @@ adopt_arm(struct wex_window *frame)
 static void
 adopt_begin(struct wex_window *frame)
 {
+	if (!frame->adopt_pending) frame->adopt_begin_ms = adopt_now_ms();   /* a second begin does not restart the cap */
 	frame->adopt_pending = true;
 	adopt_arm(frame);
 }
@@ -201,8 +219,21 @@ static int
 adopt_timeout(void *data)
 {
 	struct wex_window *frame = data;
+	int64_t age = adopt_now_ms() - frame->adopt_begin_ms;
+	/* Test hook (wayland-group-drop-cases.sh ADOPTCAP=1, BINT-6 note): WEX_TEST_ADOPT_REARM=1 re-arms the bound at every
+	 * expiry while the cap is not reached, as a Wine that resent its box every 2 s would (each configure adopt_converge
+	 * sends re-arms it); with the commit's hold below, only the hard cap ends the adoption, and adopt_arm's clamp makes
+	 * the timer fire at 10 s, not at the next 2 s step after it. */
+	if (frame->adopt_pending && !frame->scene && getenv("WEX_TEST_ADOPT_REARM") && age < ADOPT_CAP_MS) {
+		wlr_log(WLR_ERROR, "wex: test hook: the adoption's bound is re-armed at %lld ms", (long long)age);
+		adopt_arm(frame);
+		return 0;
+	}
 	if (frame->adopt_pending && !frame->scene) {
-		wlr_log(WLR_ERROR, "wex: native did not answer its frame's client box in 2 s; it stands alone");
+		if (age >= ADOPT_CAP_MS)
+			wlr_log(WLR_ERROR, "wex: adoption pending for %lld ms, the hard cap (10 s); the native stands alone", (long long)age);
+		else
+			wlr_log(WLR_ERROR, "wex: native did not answer its frame's client box in 2 s; it stands alone");
 		adopt_end(frame);
 		if (frame->view) {
 			frame->adopt_on_restore = frame->view->minimized && frame->foreign && frame->foreign->view;
@@ -1503,7 +1534,10 @@ commit_foreign_internal(struct wex_window *frame, struct wl_resource *resource,
 		uint32_t serial, bool has_serial, const struct wlr_box *rect)
 {
 	bool created = false;
-	if (frame->foreign && frame->foreign->view && !frame->scene) {
+	/* test hook WEX_TEST_ADOPT_REARM (see adopt_timeout): a native that never matches the box, so Wine's commit does not
+	 * end the pending adoption either, for 13 s */
+	bool hold = frame->adopt_pending && getenv("WEX_TEST_ADOPT_REARM") && adopt_now_ms() - frame->adopt_begin_ms < 13000;
+	if (frame->foreign && frame->foreign->view && !frame->scene && !hold) {
 		frame->scene = wex_scene_create(frame, frame->foreign->view, rect,
 			has_serial ? serial : 0);
 		if (frame->scene) {

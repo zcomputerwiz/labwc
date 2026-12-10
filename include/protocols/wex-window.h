@@ -120,6 +120,7 @@ struct wex_window {
 	uint32_t adopt_serial, adopt_configure_serial;   /* the group's serial; the native's xdg configure to wait for */
 	struct wlr_box adopt_rect;
 	struct wl_event_source *adopt_timer;   /* the bound for a native that never answers the configure (2 s) */
+	int64_t adopt_begin_ms;   /* when the pending adoption began (monotonic): the hard cap (10 s) counts from it */
 	/* the bound ended an adoption while the frame was minimized (a minimized native need not answer): the group is
 	 * adopted again when the frame is restored, since Wine sends nothing new for a restore to the same box */
 	bool adopt_on_restore;
