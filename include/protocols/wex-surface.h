@@ -2,7 +2,8 @@
 #ifndef WEX_SURFACE_H
 #define WEX_SURFACE_H
 
-#include <wlr/types/wlr_scene.h>
+/* SceneFX's scene structures differ from wlroots' own: take the scene header the build uses, like every other file */
+#include "wex-scene.h"
 #include <wlr/util/box.h>
 
 struct wlr_surface;
