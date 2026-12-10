@@ -65,6 +65,7 @@ wex_start_compositor() {
     sleep 0.5
     TESTS_PASSED=0
     TESTS_FAILED=0
+    FAILED_CHECKS=()
 }
 
 run_check() {
@@ -79,6 +80,23 @@ run_check() {
     else
         echo " [FAIL] $name"
         TESTS_FAILED=$((TESTS_FAILED + 1))
-        exit 1
+        FAILED_CHECKS+=("$name")
+        # a failure no longer hides the checks after it; WEX_STOP_ON_FAIL=1 gives the old stop at the first one
+        if [ "${WEX_STOP_ON_FAIL:-0}" = 1 ]; then exit 1; fi
     fi
+}
+
+# wex_finish TITLE: the summary every runner ends with; a failed check makes the run fail, after all of them ran
+wex_finish() {
+    local total=$((TESTS_PASSED + TESTS_FAILED)) n
+    echo "=========================================================="
+    if [ "$TESTS_FAILED" -eq 0 ]; then
+        echo " $1: ALL TESTS PASSED SUCCESSFULLY ($TESTS_PASSED/$total)"
+    else
+        echo " $1: $TESTS_FAILED of $total FAILED:"
+        for n in "${FAILED_CHECKS[@]}"; do echo "   - $n"; done
+    fi
+    echo " Screenshots saved in: $OUT_DIR"
+    echo "=========================================================="
+    [ "$TESTS_FAILED" -eq 0 ]
 }

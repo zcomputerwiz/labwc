@@ -348,8 +348,4 @@ touch "$BARRIER_DIR/b_gs_scale_100_cont"
 run_check "Foreign Geometry Source (v18): configure_foreign serial, snapping, client resize 0, scale 120->180, v17 compat" \
     wait "$GS_PID"
 
-echo "=========================================================="
-echo " ALL TESTS PASSED SUCCESSFULLY ($TESTS_PASSED/$TESTS_PASSED)"
-echo " Screenshots saved in: $OUT_DIR"
-echo "=========================================================="
-exit 0
+wex_finish "Compositor checks"

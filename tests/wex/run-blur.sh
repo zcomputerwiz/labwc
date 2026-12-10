@@ -296,6 +296,4 @@ touch "$BARRIER_DIR/b_gs_scale_100_cont"
 run_check "Foreign Geometry Source (SceneFX): configure_foreign serial, snapping, client resize 0, scale 120->180, v17 compat" \
     wait "$GS_PID"
 
-echo "=========================================================="
-echo " All blur checks passed ($TESTS_PASSED/$((TESTS_PASSED + TESTS_FAILED)))"
-echo "=========================================================="
+wex_finish "Blur checks"
