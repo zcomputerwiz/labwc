@@ -143,6 +143,80 @@ wex_frame_trace(struct output *output, enum wex_trace_kind kind, const char *det
 		output->wlr_output->commit_seq);
 }
 
+/*
+ * WineExplorer, G0 (streamlining): WEX_FRAME_STATS=1 reports, per output and every WEX_FRAME_STATS_S seconds (default 5)
+ * in which a frame was presented, the frames presented and not presented (dropped) and the p50, p95 and maximum interval
+ * between two presents (the output's present event: what wp_presentation reports to clients). One log line per window,
+ * "frame-stats". Off unless the variable is set (and not 0); the cost when off is one test per present.
+ */
+static int64_t
+frame_stats_now_ns(const struct timespec *t)
+{
+	return (int64_t)t->tv_sec * 1000000000 + t->tv_nsec;
+}
+
+static int
+frame_stats_cmp(const void *a, const void *b)
+{
+	uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+static void
+output_frame_stats_present(struct output *output, bool presented, const struct timespec *when)
+{
+	static int enabled = -1;
+	static int64_t window_ns;
+
+	if (enabled < 0) {
+		const char *value = getenv("WEX_FRAME_STATS");
+		enabled = value && *value && strcmp(value, "0") != 0;
+		const char *secs = getenv("WEX_FRAME_STATS_S");
+		window_ns = (secs && atoi(secs) > 0 ? atoi(secs) : 5) * 1000000000LL;
+	}
+	if (!enabled) {
+		return;
+	}
+	struct output_frame_stats *s =&output->frame_stats;
+	struct timespec now = { 0 };
+	if (when) {
+		now = *when;
+	} else {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	}
+	int64_t t = frame_stats_now_ns(&now);
+	if (!presented) {
+		s->dropped++;
+		return;
+	}
+	if (!s->window_start_ns) {
+		s->window_start_ns = t;
+	}
+	s->presented++;
+	if (s->last_ns && t > s->last_ns) {
+		s->ring_ms_x10[s->next] = (uint32_t)((t - s->last_ns) / 100000);
+		s->next = (s->next + 1) % ARRAY_SIZE(s->ring_ms_x10);
+		if (s->n < ARRAY_SIZE(s->ring_ms_x10)) {
+			s->n++;
+		}
+	}
+	s->last_ns = t;
+	if (t - s->window_start_ns < window_ns) {
+		return;
+	}
+	uint32_t sorted[ARRAY_SIZE(s->ring_ms_x10)];
+	uint32_t n = s->n;
+	memcpy(sorted, s->ring_ms_x10, n * sizeof(sorted[0]));
+	qsort(sorted, n, sizeof(sorted[0]), frame_stats_cmp);
+	uint32_t p50 = n ? sorted[n / 2] : 0, p95 = n ? sorted[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1] : 0;
+	uint32_t max = n ? sorted[n - 1] : 0;
+	wlr_log(WLR_INFO, "frame-stats %s: %u presented, %u not presented in %lld ms; interval ms p50 %u.%u p95 %u.%u max %u.%u (%u samples)",
+		output->wlr_output->name, s->presented, s->dropped, (long long)((t - s->window_start_ns) / 1000000),
+		p50 / 10, p50 % 10, p95 / 10, p95 % 10, max / 10, max % 10, n);
+	s->presented = s->dropped = s->n = s->next = 0;
+	s->window_start_ns = t;
+}
+
 static void
 output_render(struct output *output)
 {
@@ -296,6 +370,10 @@ output_commit_notify(struct wl_listener *listener, void *data)
 	wex_frame_trace(output, WEX_TRACE_COMMIT,
 		commit_event && commit_event->state && commit_event->state->buffer ?
 			"commit event with a buffer" : "commit event without a buffer");
+	/* a backend that reports no presents (headless): the commit stands for the present */
+	if (!output->present_seen) {
+		output_frame_stats_present(output, true, NULL);
+	}
 	if (!server || !server->wex_window_manager) {
 		return;
 	}
@@ -314,6 +392,7 @@ output_present_notify(struct wl_listener *listener, void *data)
 	struct server *server = output->server;
 	wex_frame_trace(output, WEX_TRACE_PRESENT,
 		event->presented ? "presented (page flip done)" : "not presented");
+	output_frame_stats_present(output, event->presented, event->when);
 	if (!server || !server->wex_window_manager || !event->presented) {
 		return;
 	}

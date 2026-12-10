@@ -443,6 +443,15 @@ struct output {
 	struct wl_listener present;
 	bool present_seen; /* the backend reports presents: frame events use their time */
 	struct timespec last_presentation;
+	/* WEX_FRAME_STATS=1: presentation intervals of this output (see output_frame_stats_present) */
+	struct output_frame_stats {
+		int64_t last_ns;		/* time of the previous present */
+		int64_t window_start_ns;	/* start of the current report window */
+		uint32_t presented, dropped;	/* in the current window */
+		uint32_t n;			/* intervals recorded (at most the ring size) */
+		uint32_t next;
+		uint32_t ring_ms_x10[1024];	/* intervals in 0.1 ms */
+	} frame_stats;
 	uint32_t refresh_nsec;
 	struct wl_event_source *repaint_timer;
 
