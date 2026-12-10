@@ -564,14 +564,15 @@ main(int argc, char **argv)
 	}
 	printf("[geometry-source-client] PASS (a3) snapped configure_foreign serial=43 scale=120 size=256x196\n");
 
-	/* (b) Client-side resize without configure_foreign reports serial=0. */
+	/* (b) Client-side resize without configure_foreign reports serial=0. The group is kept with the native's own size
+	 * (BINT-3, wexcomp 436f85f2), not dropped. */
 	src_before = item18->geom_source_events;
 	resize_window_buffer(&target, 220, 170, 0xff338855);
 	pump_all(&native, &bridge, &obs18, &obs17);
 	if (item18->geom_source_events <= src_before ||
 			item18->geom_serial != 0 || item18->geom_scale != 120 ||
 			item18->geom_width != 220 || item18->geom_height != 170 ||
-			status.group != WEX_WINDOW_V1_GROUP_STATUS_DETACHED) {
+			status.group != WEX_WINDOW_V1_GROUP_STATUS_ACTIVE) {
 		fprintf(stderr, "[geometry-source-client] FAIL (b) client-side resize: serial=%u scale=%u size=%dx%d group=%u\n",
 			item18->geom_serial, item18->geom_scale,
 			item18->geom_width, item18->geom_height, status.group);
@@ -579,7 +580,7 @@ main(int argc, char **argv)
 	}
 	printf("[geometry-source-client] PASS (b) client-side resize serial=0 scale=120 size=220x170\n");
 
-	/* Re-adopt at 220x170 with configure_foreign(serial=50) before changing output scale. */
+	/* Frame follows the native's 220x170 and configure_foreign(serial=50) confirms it before the output scale changes. */
 	frame.defer_configure = false;
 	target.defer_configure = false;
 	resize_window_buffer(&frame, 280, 230, 0xffff0000);
