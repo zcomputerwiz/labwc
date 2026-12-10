@@ -507,22 +507,10 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 	key_state_set_pressed(event->keycode,
 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
-	/*
-	 * The shell's key combinations (wex_window_manager_v1 v15): while a
-	 * native client has the keyboard, a listed combination and every key
-	 * after it until it ends go to Explorer, as X11 passive grabs give them
-	 * to its window manager, never to a locked seat.
-	 */
-	if (!locked && wex_window_manager_shell_key(server->wex_window_manager,
-			seat->seat->keyboard_state.focused_surface, event->keycode,
+	if (wex_window_manager_handle_key(server, event->keycode,
 			keyinfo.raw.nr_syms ? keyinfo.raw.syms[0] : XKB_KEY_NoSymbol,
 			keyinfo.modifiers,
-			event->state == WL_KEYBOARD_KEY_STATE_PRESSED)) {
-		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-			key_state_store_pressed_key_as_bound(event->keycode);
-		} else {
-			key_state_bound_key_remove(event->keycode);
-		}
+			event->state == WL_KEYBOARD_KEY_STATE_PRESSED, locked)) {
 		return true;
 	}
 
@@ -567,23 +555,9 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 	/*
 	 * Handle compositor keybinds
 	 */
-	/* Explorer owns shell shortcuts for private Wine views and their hosted
-	 * native clients. Real xterm/foot Alt+Tab must enter the existing Win32
-	 * switcher, not labwc's cycle action or the terminal's input. Transfer
-	 * physical focus to the already-associated Wine frame, then deliver the
-	 * key through the ordinary wl_keyboard path. Never redirect a locked seat
-	 * or an unrelated native window on a stock labwc session. A shell that
-	 * sets its keys (v15, above) takes them instead; this is for older ones. */
-	if (!locked && !wex_window_manager_has_shell_keys(server->wex_window_manager) &&
-			(event->keycode == KEY_LEFTMETA || event->keycode == KEY_RIGHTMETA ||
-			(event->keycode == KEY_TAB && (keyinfo.modifiers & WLR_MODIFIER_ALT)))) {
-		struct wlr_surface *surface = seat->seat->keyboard_state.focused_surface;
-		struct view *focused = surface ? view_from_wlr_surface(surface) : NULL;
-		struct view *frame = focused ? wex_scene_group_root(focused) : NULL;
-		if (frame && frame->wex_window) {
-			if (frame != focused) desktop_focus_view_forced(frame, false);
-			return LAB_KEY_HANDLED_FALSE;
-		}
+	if (wex_window_manager_redirect_key(server, event->keycode,
+			keyinfo.modifiers, locked)) {
+		return LAB_KEY_HANDLED_FALSE;
 	}
 	cur_keybind = match_keybinding(server, &keyinfo, keyboard->is_virtual);
 	if (cur_keybind && (!locked || cur_keybind->allow_when_locked)) {

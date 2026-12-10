@@ -168,6 +168,11 @@ bool wex_client_is_privileged(const struct wl_client *client, struct server *ser
 bool wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surface *focused,
 	uint32_t keycode, uint32_t keysym, uint32_t modifiers, bool pressed);
 bool wex_window_manager_has_shell_keys(struct wex_window_manager *manager);
+/* keyboard.c hooks, same order as before. handle_key: true when the shell took the key (the key state is updated).
+ * redirect_key: true when focus went to the associated Wine frame and the key goes on through the normal path. */
+bool wex_window_manager_handle_key(struct server *server, uint32_t keycode, uint32_t keysym,
+	uint32_t modifiers, bool pressed, bool locked);
+bool wex_window_manager_redirect_key(struct server *server, uint32_t keycode, uint32_t modifiers, bool locked);
 /* The rules for hosting native in frame at the client box, apart from those wex_scene_create adds when it is created
  * (the box inside the frame's current surface, the native's size equal to the box). */
 bool wex_scene_hostable(struct wex_window *frame, struct view *native, const struct wlr_box *client);

@@ -14,6 +14,7 @@
 #include "wex-scene.h"
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
+#include <linux/input-event-codes.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/transform.h>
@@ -22,6 +23,7 @@
 #include "protocols/wex-window.h"
 #include "protocols/xx-zones.h"
 #include "wex-window-v1-protocol.h"
+#include "input/key-state.h"
 #include "labwc.h"
 #include "node.h"
 #if HAVE_XWAYLAND
@@ -3746,6 +3748,60 @@ wex_window_resource_destroy(struct wl_resource *resource)
 		free(win);
 		mica_blur_release_if_unused(manager);
 	}
+}
+
+bool
+wex_window_manager_handle_key(struct server *server, uint32_t keycode,
+	uint32_t keysym, uint32_t modifiers, bool pressed, bool locked)
+{
+	if (locked) {
+		return false;
+	}
+	/*
+	 * The shell's key combinations (wex_window_manager_v1 v15): while a
+	 * native client has the keyboard, a listed combination and every key
+	 * after it until it ends go to Explorer, as X11 passive grabs give them
+	 * to its window manager, never to a locked seat.
+	 */
+	if (!wex_window_manager_shell_key(server->wex_window_manager,
+			server->seat.seat->keyboard_state.focused_surface,
+			keycode, keysym, modifiers, pressed)) {
+		return false;
+	}
+	if (pressed) {
+		key_state_store_pressed_key_as_bound(keycode);
+	} else {
+		key_state_bound_key_remove(keycode);
+	}
+	return true;
+}
+
+bool
+wex_window_manager_redirect_key(struct server *server, uint32_t keycode,
+	uint32_t modifiers, bool locked)
+{
+	/* Explorer owns shell shortcuts for private Wine views and their hosted
+	 * native clients. Real xterm/foot Alt+Tab must enter the existing Win32
+	 * switcher, not labwc's cycle action or the terminal's input. Transfer
+	 * physical focus to the already-associated Wine frame, then deliver the
+	 * key through the ordinary wl_keyboard path. Never redirect a locked seat
+	 * or an unrelated native window on a stock labwc session. A shell that
+	 * sets its keys (v15, above) takes them instead; this is for older ones. */
+	if (locked || wex_window_manager_has_shell_keys(server->wex_window_manager) ||
+			!(keycode == KEY_LEFTMETA || keycode == KEY_RIGHTMETA ||
+			(keycode == KEY_TAB && (modifiers & WLR_MODIFIER_ALT)))) {
+		return false;
+	}
+	struct wlr_surface *surface = server->seat.seat->keyboard_state.focused_surface;
+	struct view *focused = surface ? view_from_wlr_surface(surface) : NULL;
+	struct view *frame = focused ? wex_scene_group_root(focused) : NULL;
+	if (!frame || !frame->wex_window) {
+		return false;
+	}
+	if (frame != focused) {
+		desktop_focus_view_forced(frame, false);
+	}
+	return true;
 }
 
 bool
