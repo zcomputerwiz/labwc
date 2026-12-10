@@ -17,6 +17,7 @@
 #include <wlr/util/addon.h>
 #include <wlr/util/transform.h>
 #include <wlr/util/log.h>
+#include "protocols/wex-surface.h"
 #include "protocols/wex-window.h"
 #include "protocols/xx-zones.h"
 #include "wex-window-v1-protocol.h"
@@ -1735,27 +1736,6 @@ struct wex_corner_piece {
 	struct wex_window *win;
 };
 
-static struct wlr_scene_buffer *
-find_surface_buffer(struct wlr_scene_node *node, struct wlr_surface *surface)
-{
-	if (node->type == WLR_SCENE_NODE_BUFFER) {
-		struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
-		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buffer);
-		return scene_surface && scene_surface->surface == surface ? buffer : NULL;
-	}
-	if (node->type != WLR_SCENE_NODE_TREE) {
-		return NULL;
-	}
-	struct wlr_scene_node *child;
-	wl_list_for_each(child, &wlr_scene_tree_from_node(node)->children, link) {
-		struct wlr_scene_buffer *found = find_surface_buffer(child, surface);
-		if (found) {
-			return found;
-		}
-	}
-	return NULL;
-}
-
 static inline int
 compute_corner_inset(int r, int y)
 {
@@ -1890,41 +1870,6 @@ corner_piece_destroyed(struct wl_listener *listener, void *data)
 }
 
 static void
-crop_corner_piece(struct wlr_scene_buffer *buffer, struct wlr_surface *surface, struct wlr_box box)
-{
-	if (!buffer) {
-		return;
-	}
-	wlr_scene_node_set_enabled(&buffer->node, box.width > 0 && box.height > 0);
-	if (box.width <= 0 || box.height <= 0) {
-		return;
-	}
-	struct wlr_fbox source;
-	wlr_surface_get_buffer_source_box(surface, &source);
-	int width = surface->current.buffer_width;
-	int height = surface->current.buffer_height;
-	wlr_fbox_transform(&source, &source, surface->current.transform, width, height);
-	wlr_output_transform_coords(surface->current.transform, &width, &height);
-	double source_width = source.width, source_height = source.height;
-	source.x += (double)box.x * source_width / surface->current.width;
-	source.y += (double)box.y * source_height / surface->current.height;
-	source.width = (double)box.width * source_width / surface->current.width;
-	source.height = (double)box.height * source_height / surface->current.height;
-	wlr_fbox_transform(&source, &source, wlr_output_transform_invert(surface->current.transform), width, height);
-	wlr_scene_buffer_set_source_box(buffer, &source);
-	wlr_scene_buffer_set_dest_size(buffer, box.width, box.height);
-	wlr_scene_node_set_position(&buffer->node, box.x, box.y);
-
-	pixman_region32_t opaque;
-	pixman_region32_init(&opaque);
-	pixman_region32_copy(&opaque, &surface->opaque_region);
-	pixman_region32_translate(&opaque, -box.x, -box.y);
-	pixman_region32_intersect_rect(&opaque, &opaque, 0, 0, box.width, box.height);
-	wlr_scene_buffer_set_opaque_region(buffer, &opaque);
-	pixman_region32_fini(&opaque);
-}
-
-static void
 scene_node_set_enabled(struct wlr_scene_node *node, bool enabled)
 {
 	if (node && node->enabled != enabled) {
@@ -1959,7 +1904,7 @@ drop_corner_pieces(struct wex_window *win)
 	 * when the corner slices were created. */
 	if (win->view && win->view->surface && win->view->content_tree) {
 		struct wlr_scene_buffer *root =
-			find_surface_buffer(&win->view->content_tree->node, win->view->surface);
+			wex_surface_find_buffer(&win->view->content_tree->node, win->view->surface);
 		if (root) {
 			scene_node_set_enabled(&root->node, true);
 #if HAVE_SCENEFX
@@ -2247,7 +2192,7 @@ wex_window_update_effects(struct wex_window *win)
 	}
 
 	struct wlr_surface *surface = win->view->surface;
-	struct wlr_scene_buffer *root = find_surface_buffer(&win->view->content_tree->node, surface);
+	struct wlr_scene_buffer *root = wex_surface_find_buffer(&win->view->content_tree->node, surface);
 
 	int width = surface->current.width;
 	int height = surface->current.height;
@@ -2292,7 +2237,7 @@ wex_window_update_effects(struct wex_window *win)
 			struct view *native = wex_scene_native(win->scene);
 			if (native && native->surface && native->content_tree) {
 				struct wlr_scene_buffer *native_root =
-					find_surface_buffer(&native->content_tree->node, native->surface);
+					wex_surface_find_buffer(&native->content_tree->node, native->surface);
 				if (native_root) {
 					struct wlr_box full = {0, 0, width, height};
 					if (win->corner_radius > 0 && has_buffer &&
@@ -2355,7 +2300,7 @@ wex_window_update_effects(struct wex_window *win)
 			if (win->corner_pieces) {
 				for (size_t i = 0; i < count; i++) {
 					win->corner_pieces[i].box = slices[i];
-					crop_corner_piece(win->corner_pieces[i].buffer, surface, slices[i]);
+					wex_surface_crop_buffer(win->corner_pieces[i].buffer, surface, slices[i]);
 				}
 			}
 		}
@@ -2824,29 +2769,6 @@ thumbnail_point_accepts_input(struct wlr_scene_buffer *buffer, double *sx, doubl
 	return false;
 }
 
-/* Local re-implementation of the wex-scene.c helper (kept distinct by name):
- * find the scene buffer node that displays the given surface. */
-static struct wlr_scene_buffer *
-thumbnail_find_surface_buffer(struct wlr_scene_node *node, struct wlr_surface *surface)
-{
-	if (node->type == WLR_SCENE_NODE_BUFFER) {
-		struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
-		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buffer);
-		return scene_surface && scene_surface->surface == surface ? buffer : NULL;
-	}
-	if (node->type != WLR_SCENE_NODE_TREE) {
-		return NULL;
-	}
-	struct wlr_scene_node *child;
-	wl_list_for_each(child, &wlr_scene_tree_from_node(node)->children, link) {
-		struct wlr_scene_buffer *found = thumbnail_find_surface_buffer(child, surface);
-		if (found) {
-			return found;
-		}
-	}
-	return NULL;
-}
-
 /* Recurse depth-first in child order (bottom-to-top = paint order) and append
  * every scene surface. The enabled flag is ignored so that a minimized or
  * corner-clipped source is still mirrored; the corner and thumbnail trees are
@@ -3144,7 +3066,7 @@ apply_thumbnail_geometry(struct wex_thumbnail_entry *entry)
 	}
 
 	struct wlr_scene_buffer *root_buffer =
-		thumbnail_find_surface_buffer(&entry->src_win->view->scene_tree->node, src_surf);
+		wex_surface_find_buffer(&entry->src_win->view->scene_tree->node, src_surf);
 	if (!root_buffer) {
 		thumbnail_entry_disable_all(entry);
 		return;
