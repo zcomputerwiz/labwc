@@ -148,6 +148,19 @@ void wex_window_manager_refresh_thumbnails(struct wex_window_manager *manager);
 void wex_window_manager_init(struct server *server);
 void wex_window_manager_finish(struct server *server);
 void wex_window_on_view_destroy(struct wex_window *win);
+
+/*
+ * What the view's wex window says about it. A view without a wex window
+ * (not attached yet, or the window object is gone) reads the defaults: the
+ * normal layer, no exclusive zone and no corner radius.
+ */
+struct output;
+struct wlr_box;
+bool wex_view_is_shell_layer(const struct view *view); /* desktop or shell layer */
+uint32_t wex_view_exclusive_edge(const struct view *view);
+int wex_view_corner_radius(const struct view *view); /* 0..32, foreign frame as fallback */
+/* Takes the exclusive zones of the shell windows on the output off usable_area. */
+void wex_window_manager_apply_exclusive(struct output *output, struct wlr_box *usable_area);
 void wex_foreign_window_update(struct view *view);
 bool wex_client_is_privileged(const struct wl_client *client, struct server *server);
 /* Shell keys (v15). keyboard.c, for each key while the seat is not locked: true when the key went to the shell, so

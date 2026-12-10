@@ -72,27 +72,7 @@ layers_arrange(struct output *output)
 
 	apply_override(output, &usable_area);
 
-	struct view *v;
-	wl_list_for_each(v, &output->server->views, link) {
-		if (v->output == output && v->wex_layer == WEX_WINDOW_V1_LAYER_SHELL && v->wex_exclusive_size > 0) {
-			switch (v->wex_exclusive_edge) {
-			case WEX_WINDOW_V1_EDGE_TOP:
-				usable_area.y += v->wex_exclusive_size;
-				usable_area.height -= v->wex_exclusive_size;
-				break;
-			case WEX_WINDOW_V1_EDGE_BOTTOM:
-				usable_area.height -= v->wex_exclusive_size;
-				break;
-			case WEX_WINDOW_V1_EDGE_LEFT:
-				usable_area.x += v->wex_exclusive_size;
-				usable_area.width -= v->wex_exclusive_size;
-				break;
-			case WEX_WINDOW_V1_EDGE_RIGHT:
-				usable_area.width -= v->wex_exclusive_size;
-				break;
-			}
-		}
-	}
+	wex_window_manager_apply_exclusive(output, &usable_area);
 
 	struct server *server = output->server;
 	struct wlr_scene_output *scene_output =

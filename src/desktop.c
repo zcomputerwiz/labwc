@@ -85,7 +85,7 @@ desktop_focus_view_impl(struct view *view, bool raise)
 		seat_focus_surface(seat, view->surface);
 	}
 
-	if (raise && view->wex_layer != WEX_WINDOW_V1_LAYER_DESKTOP && view->wex_layer != WEX_WINDOW_V1_LAYER_SHELL) {
+	if (raise && !wex_view_is_shell_layer(view)) {
 		view_move_to_front(view);
 	}
 }

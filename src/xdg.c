@@ -770,7 +770,7 @@ set_initial_position(struct view *view)
 	if (view->zone_positioned) {
 		return;
 	}
-	if (view->wex_layer == WEX_WINDOW_V1_LAYER_DESKTOP || view->wex_layer == WEX_WINDOW_V1_LAYER_SHELL) {
+	if (wex_view_is_shell_layer(view)) {
 		return;
 	}
 	struct wlr_xdg_toplevel *parent_xdg_toplevel =
@@ -872,7 +872,7 @@ xdg_toplevel_view_map(struct view *view)
 	}
 
 	if (!view->been_mapped) {
-		if (view->wex_layer == WEX_WINDOW_V1_LAYER_DESKTOP || view->wex_layer == WEX_WINDOW_V1_LAYER_SHELL) {
+		if (wex_view_is_shell_layer(view)) {
 			view_set_ssd_mode(view, LAB_SSD_MODE_NONE);
 		} else if (view_wants_decorations(view)) {
 			view_set_ssd_mode(view, LAB_SSD_MODE_FULL);

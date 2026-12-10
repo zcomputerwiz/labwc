@@ -786,7 +786,6 @@ handle_wex_window_set_layer(struct wl_client *client,
 			&& layer != WEX_WINDOW_V1_LAYER_TOPMOST) {
 		release_foreign_association(win, true);
 	}
-	win->view->wex_layer = layer;
 	struct server *server = win->manager->server;
 
 	switch (layer) {
@@ -836,8 +835,6 @@ handle_wex_window_set_exclusive_edge(struct wl_client *client,
 
 	win->exclusive_edge = edge;
 	win->exclusive_size = size;
-	win->view->wex_exclusive_edge = edge;
-	win->view->wex_exclusive_size = size;
 
 	if (win->view->output) {
 		output_update_usable_area(win->view->output);
@@ -1823,11 +1820,7 @@ wex_window_point_accepts_input(struct wlr_scene_buffer *buffer, double *sx, doub
 		}
 	}
 
-	int r = view ? (int)view->wex_corner_radius : 0;
-	if (r == 0 && view && view->wex_foreign_frame) {
-		r = (int)view->wex_foreign_frame->corner_radius;
-	}
-	if (r > 32) r = 32;
+	int r = wex_view_corner_radius(view);
 
 	int width = surface->current.width;
 	int height = surface->current.height;
@@ -2715,9 +2708,6 @@ handle_wex_window_set_corner_radius(struct wl_client *client,
 		radius = 32;
 	}
 	win->corner_radius = radius;
-	if (win->view) {
-		win->view->wex_corner_radius = radius;
-	}
 	win->effects_valid = false;
 	wex_window_update_effects(win);
 }
@@ -2768,9 +2758,6 @@ handle_manager_set_effects(struct wl_client *client,
 		corner_radius = 32;
 	}
 	win->corner_radius = corner_radius;
-	if (win->view) {
-		win->view->wex_corner_radius = corner_radius;
-	}
 
 	win->effects_valid = false;
 	wex_window_update_effects(win);
@@ -3429,9 +3416,8 @@ manager_apply_peek_to_view(struct wex_window_manager *manager, struct view *view
 	/* 1. Target window is ALWAYS shown (even if minimized) */
 	if (win && strcmp(win->handle, manager->peek_target) == 0) {
 		always_show = true;
-	} else if (root->wex_exclusive_edge != 0 ||
-	    root->wex_layer == WEX_WINDOW_V1_LAYER_SHELL ||
-	    root->wex_layer == WEX_WINDOW_V1_LAYER_DESKTOP) {
+	} else if (wex_view_exclusive_edge(root) != 0 ||
+	    wex_view_is_shell_layer(root)) {
 		/* 2. Shell windows (desktop, taskbars, exclusive edges) stay visible */
 		show_if_mapped = true;
 	} else if (win) {
@@ -3747,13 +3733,76 @@ wex_window_resource_destroy(struct wl_resource *resource)
 		release_foreign_association(win, false);
 		adopt_clear(win);
 		if (win->test_hold_timer) wl_event_source_remove(win->test_hold_timer);
-		if (win->view) {
-			win->view->wex_window = NULL;
+		struct view *view = win->view;
+		if (view) {
+			view->wex_window = NULL;
+			/* the zone it reserved goes with it */
+			if (win->exclusive_size > 0 && view->output) {
+				output_update_usable_area(view->output);
+			}
 		}
 		struct wex_window_manager *manager = win->manager;
 		wl_list_remove(&win->link);
 		free(win);
 		mica_blur_release_if_unused(manager);
+	}
+}
+
+bool
+wex_view_is_shell_layer(const struct view *view)
+{
+	const struct wex_window *win = view ? view->wex_window : NULL;
+	return win && (win->layer == WEX_WINDOW_V1_LAYER_DESKTOP
+		|| win->layer == WEX_WINDOW_V1_LAYER_SHELL);
+}
+
+uint32_t
+wex_view_exclusive_edge(const struct view *view)
+{
+	const struct wex_window *win = view ? view->wex_window : NULL;
+	return win ? win->exclusive_edge : 0;
+}
+
+int
+wex_view_corner_radius(const struct view *view)
+{
+	if (!view) {
+		return 0;
+	}
+	int r = view->wex_window ? (int)view->wex_window->corner_radius : 0;
+	if (r == 0 && view->wex_foreign_frame) {
+		r = (int)view->wex_foreign_frame->corner_radius;
+	}
+	return r > 32 ? 32 : r;
+}
+
+void
+wex_window_manager_apply_exclusive(struct output *output, struct wlr_box *usable_area)
+{
+	struct view *v;
+	wl_list_for_each(v, &output->server->views, link) {
+		struct wex_window *win = v->wex_window;
+		if (v->output != output || !win || win->layer != WEX_WINDOW_V1_LAYER_SHELL
+				|| win->exclusive_size == 0) {
+			continue;
+		}
+		int size = (int)win->exclusive_size;
+		switch (win->exclusive_edge) {
+		case WEX_WINDOW_V1_EDGE_TOP:
+			usable_area->y += size;
+			usable_area->height -= size;
+			break;
+		case WEX_WINDOW_V1_EDGE_BOTTOM:
+			usable_area->height -= size;
+			break;
+		case WEX_WINDOW_V1_EDGE_LEFT:
+			usable_area->x += size;
+			usable_area->width -= size;
+			break;
+		case WEX_WINDOW_V1_EDGE_RIGHT:
+			usable_area->width -= size;
+			break;
+		}
 	}
 }
 
