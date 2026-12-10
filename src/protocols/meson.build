@@ -3,6 +3,7 @@ labwc_sources += files(
   'xx-zones.c',
   'wex-window.c',
   'wex-scene.c',
+  'wex-surface.c',
   'pointer-warp.c',
 )
 
