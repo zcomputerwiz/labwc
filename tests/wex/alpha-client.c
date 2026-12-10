@@ -12,20 +12,10 @@
 #include "alpha-modifier-v1-client-protocol.h"
 #include "xx-zones-v1-client-protocol.h"
 
-static volatile sig_atomic_t g_running = 1;
-
-static void
-sig_handler(int sig)
-{
-	(void)sig;
-	g_running = 0;
-}
-
 int
 main(int argc, char **argv)
 {
-	signal(SIGINT, sig_handler);
-	signal(SIGTERM, sig_handler);
+	wex_install_signal_handlers();
 
 	const char *socket_name = NULL;
 	int wait_secs = 2;
@@ -133,7 +123,7 @@ main(int argc, char **argv)
 	printf("[alpha-client] displayed alpha window, waiting %d seconds\n", wait_secs);
 
 	int elapsed = 0;
-	while (g_running && elapsed < wait_secs) {
+	while (wex_running && elapsed < wait_secs) {
 		struct pollfd pfd = {
 			.fd = wl_display_get_fd(ctx.display),
 			.events = POLLIN,

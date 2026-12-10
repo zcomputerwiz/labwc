@@ -13,15 +13,6 @@
 
 #define MAX_WINDOWS 16
 
-static volatile sig_atomic_t g_running = 1;
-
-static void
-sig_handler(int sig)
-{
-	(void)sig;
-	g_running = 0;
-}
-
 struct zone_state {
 	char handle[256];
 	int width;
@@ -161,8 +152,7 @@ struct win_config {
 int
 main(int argc, char **argv)
 {
-	signal(SIGINT, sig_handler);
-	signal(SIGTERM, sig_handler);
+	wex_install_signal_handlers();
 
 	const char *socket_name = NULL;
 	const char *join_handle = NULL;
@@ -344,7 +334,7 @@ main(int argc, char **argv)
 
 	/* Keep alive for wait_secs so screenshots or verification can take place */
 	int elapsed = 0;
-	while (g_running && elapsed < wait_secs) {
+	while (wex_running && elapsed < wait_secs) {
 		struct pollfd pfd = {
 			.fd = wl_display_get_fd(ctx.display),
 			.events = POLLIN,

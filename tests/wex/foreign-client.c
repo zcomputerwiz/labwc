@@ -1142,8 +1142,11 @@ static int scene_test(void)
 	xdg_surface_set_window_geometry(target.xdg_surface, 0, 0, 239, 180);
 	wex_window_commit_buffer(&target);
 	scene_pump(&bridge, &native);
-	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_DETACHED);
-	assert(!status.captured && status.capture_epoch == 48);
+	/* BINT-3 (wexcomp 436f85f2): a native committing a size of its own keeps its hosted group (the client box takes
+	 * the native's size and the shell's frame follows) instead of dropping it; only a decoration of its own, an
+	 * unmap, a lost buffer or Wine's uncommit end the group. */
+	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
+	assert(status.captured && status.capture_epoch == 48);
 	assert(status.status == WEX_WINDOW_V1_ASSOCIATION_STATUS_PREPARED);
 	struct wex_buffer resized_buffer = target.buffer;
 	target.buffer = original_buffer;

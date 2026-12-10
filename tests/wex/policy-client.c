@@ -21,15 +21,6 @@
 #define MFD_CLOEXEC 0x0001U
 #endif
 
-static volatile sig_atomic_t g_running = 1;
-
-static void
-sig_handler(int sig)
-{
-	(void)sig;
-	g_running = 0;
-}
-
 struct virtual_input {
 	struct zwlr_virtual_pointer_v1 *vpointer;
 	struct zwp_virtual_keyboard_v1 *vkeyboard;
@@ -157,7 +148,7 @@ static void
 dispatch_wait(struct wex_context *ctx, int msec)
 {
 	int remaining = msec;
-	while (g_running && remaining > 0) {
+	while (wex_running && remaining > 0) {
 		struct pollfd pfd = {
 			.fd = wl_display_get_fd(ctx->display),
 			.events = POLLIN,
@@ -195,8 +186,7 @@ barrier_signal_and_wait(const char *dir, const char *signal_file, const char *wa
 int
 main(int argc, char **argv)
 {
-	signal(SIGINT, sig_handler);
-	signal(SIGTERM, sig_handler);
+	wex_install_signal_handlers();
 
 	const char *test_name = "1";
 	const char *socket_name = NULL;
