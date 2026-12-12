@@ -206,6 +206,7 @@ static int publish_association(bool hosting);
 static int publish_external(const char *title);
 static int scene_test(void);
 static int resize_test(void);
+static int ignore_restore_test(bool late);
 static int constraints_test(void);
 static int xwayland_constraints_test(void);
 int main(int argc, char **argv)
@@ -217,6 +218,8 @@ int main(int argc, char **argv)
 	if (argc == 2 && !strcmp(argv[1], "--publish-hosting")) return publish_association(true);
 	if (argc == 2 && !strcmp(argv[1], "--scene")) return scene_test();
 	if (argc == 2 && !strcmp(argv[1], "--resize")) return resize_test();
+	if (argc == 2 && !strcmp(argv[1], "--ignore-restore")) return ignore_restore_test(false);
+	if (argc == 2 && !strcmp(argv[1], "--ignore-restore-late")) return ignore_restore_test(true);
 	if (argc == 2 && !strcmp(argv[1], "--constraints")) return constraints_test();
 	if (argc == 2 && !strcmp(argv[1], "--xwayland-constraints")) return xwayland_constraints_test();
 	struct wex_context native;
@@ -1270,6 +1273,117 @@ resize_wait(struct observer *bridge, struct wex_context *native,
 		scene_pump(bridge, native);
 	}
 	assert(resize_find(status, serial, stage));
+}
+
+/* BINT-1: a hosted native client that never answers a restore from maximized. The frame is maximized and the native follows,
+ * then the frame is restored and the native ignores the new configure (it neither commits a size nor acknowledges it). The
+ * layout transaction ends on its own timeout, and the frame must end restored: the group neither stays at the maximized
+ * extent nor keeps asking for it. With late, the native then answers after the timeout with an acknowledged commit of the
+ * size it was configured for; that must not bring the maximized extent back. */
+static void
+ignore_follow(struct wex_window_obj *target)
+{
+	xdg_surface_ack_configure(target->xdg_surface, target->configure_serial);
+	int width = target->configured_width > 0 ? target->configured_width : target->width;
+	int height = target->configured_height > 0 ? target->configured_height : target->height;
+	resize_buffer(target, width, height, 0xff338855);
+}
+static void
+frame_follow(struct wex_window_obj *frame)
+{
+	if (frame->configured_width > 0 && frame->configured_height > 0)
+		resize_buffer(frame, frame->configured_width, frame->configured_height, 0xffff0000);
+}
+static int
+ignore_restore_test(bool late)
+{
+	struct wex_context native;
+	struct wex_window_obj target, frame;
+	struct observer owner = {.protocol_version = 9}, bridge = {.protocol_version = 10};
+	struct frame_status status = {0};
+	assert(wex_context_init(&native, "wayland-0"));
+	map(&target, &native, "L2 ignore target", true);
+	observe(&owner);
+	observe(&bridge);
+	struct item *item = find(&owner, "L2 ignore target");
+	assert(wex_window_init(&frame, &bridge.ctx, "L2 ignore frame", 300, 240, 0xffff0000));
+	frame.wex_win = wex_window_manager_v1_get_window(bridge.manager, frame.xdg_toplevel);
+	wex_window_v1_add_listener(frame.wex_win, &frame_listener, &status);
+	wl_surface_commit(frame.surface);
+	pump(&bridge);
+	wex_window_commit_buffer(&frame);
+	pump(&bridge);
+	struct xx_zone_v1 *zone = xx_zone_manager_v1_get_zone(bridge.ctx.zone_manager, NULL);
+	position(&frame, zone, 100, 100);
+	request_association(&bridge, &frame, &status, item->token, item->controller,
+		WEX_WINDOW_V1_ASSOCIATION_STATUS_PREPARED);
+	wex_window_v1_commit_foreign(frame.wex_win, 20, 40, 240, 180);
+	scene_pump(&bridge, &native);
+	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
+	target.defer_configure = true;
+	/* maximize: Wine's layout request for the maximized frame, the native follows */
+	xdg_toplevel_set_maximized(frame.xdg_toplevel);
+	scene_pump(&bridge, &native);
+	frame_follow(&frame);
+	wex_window_v1_configure_foreign(frame.wex_win, 40, 20, 40, 900, 600);
+	scene_pump(&bridge, &native);
+	frame_follow(&frame);
+	if (target.configure_serial) ignore_follow(&target);
+	scene_pump(&bridge, &native);
+	for (unsigned i = 0; i < 40 && status.configured_serial != 40; ++i) { usleep(50000); scene_pump(&bridge, &native); }
+	printf("maximized: configured %u status %u, group %u, native configured %dx%d, frame configured %dx%d\n",
+		status.configured_serial, status.configured_status, status.group,
+		target.configured_width, target.configured_height, frame.configured_width, frame.configured_height);
+	assert(status.configured_serial == 40);
+	/* restore: the layout request for the restored frame, the native ignores it */
+	uint32_t before = target.configure_serial;
+	xdg_toplevel_unset_maximized(frame.xdg_toplevel);
+	scene_pump(&bridge, &native);
+	frame_follow(&frame);
+	wex_window_v1_configure_foreign(frame.wex_win, 41, 20, 40, 240, 180);
+	scene_pump(&bridge, &native);
+	frame_follow(&frame);
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (unsigned i = 0; i < 100 && status.configured_serial != 41; ++i) { usleep(50000); scene_pump(&bridge, &native); }
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	long msec = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+	printf("restored: configured %u status %u after %ld ms, group %u, native serial %u->%u configured %dx%d\n",
+		status.configured_serial, status.configured_status, msec, status.group, before, target.configure_serial,
+		target.configured_width, target.configured_height);
+	assert(status.configured_serial == 41);
+	assert(msec < 4000);
+	struct item *actual = find(&bridge, "L2 ignore target");
+	printf("native item %dx%d at %d,%d\n", actual->width, actual->height, actual->x, actual->y);
+	/* the 2 s cap ended the transaction: the frame is restored (the frame client's own buffer follows its configure), the group is kept
+	 * with the native's own size clipped to the client area, and nothing keeps asking for the maximized extent */
+	printf("frame %dx%d, configured %dx%d\n", frame.width, frame.height, frame.configured_width, frame.configured_height);
+	assert(frame.width == 300 && frame.height == 240);
+	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE && status.configured_status == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
+	assert(target.configured_width == 240 && target.configured_height == 180);
+	if (late) {
+		/* the native answers late: acknowledged, committed at the size it was configured for */
+		for (unsigned i = 0; i < 20; ++i) { usleep(50000); scene_pump(&bridge, &native); }
+		uint32_t serial = target.configure_serial;
+		ignore_follow(&target);
+		scene_pump(&bridge, &native);
+		actual = find(&bridge, "L2 ignore target");
+		printf("late answer: native item %dx%d, native serial %u->%u configured %dx%d group %u\n", actual->width,
+			actual->height, serial, target.configure_serial, target.configured_width, target.configured_height,
+			status.group);
+		assert(actual->width == 240 && actual->height == 180);
+		assert(frame.width == 300 && frame.height == 240 && status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
+		assert(target.configured_width == 240 && target.configured_height == 180);
+	}
+	puts(late ? "PASS a native that answers a restore late does not bring the maximized extent back" :
+		"PASS a native that ignores a restore from maximized leaves the frame restored");
+	wex_window_finish(&frame);
+	pump(&bridge);
+	wex_window_finish(&target);
+	scene_pump(&bridge, &native);
+	wl_display_disconnect(owner.ctx.display);
+	wl_display_disconnect(bridge.ctx.display);
+	return 0;
 }
 
 static int

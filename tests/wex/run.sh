@@ -82,6 +82,10 @@ run_check "Controller loss hides obsolete proxy" python3 "$SCRIPT_DIR/verify.py"
 
 run_check "Native resize transactions, retained buffers, constraints and rollback" \
     env WEX_SCENE_TEST_DIR="$OUT_DIR" "$SCRIPT_DIR/foreign-client" --resize
+run_check "Native that ignores a restore from maximized: the 2 s cap leaves the frame restored (BINT-1)" \
+    "$SCRIPT_DIR/foreign-client" --ignore-restore
+run_check "Native that answers a restore late does not bring the maximized extent back (BINT-1)" \
+    "$SCRIPT_DIR/foreign-client" --ignore-restore-late
 run_check "Resize retains original frame until both peers commit" python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/resize-held.png" 105 105 0xFFFF0000 1
 run_check "Resize retains original native pixels until atomic handover" python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/resize-held.png" 150 180 0xFF338855 1
 run_check "Resize publishes new frame at anchored position" python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/resize-complete.png" 155 125 0xFFFFFF00 1
