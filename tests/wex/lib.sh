@@ -74,6 +74,23 @@ run_check() {
     echo "----------------------------------------------------------"
     echo " Running test: $name"
     echo "----------------------------------------------------------"
+    # A check of a screenshot that was never written (the test that makes it failed first) says so, one failure
+    # shown as one (B301), instead of the picture reader raising FileNotFoundError.
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+        *.png)
+            if [ ! -e "$arg" ]; then
+                echo "no screenshot: ${LAST_FAILED:-the test that writes it} failed first ($arg)"
+                echo " [FAIL] $name"
+                TESTS_FAILED=$((TESTS_FAILED + 1))
+                FAILED_CHECKS+=("$name")
+                if [ "${WEX_STOP_ON_FAIL:-0}" = 1 ]; then exit 1; fi
+                return 0
+            fi
+            ;;
+        esac
+    done
     if "$@"; then
         echo " [PASS] $name"
         TESTS_PASSED=$((TESTS_PASSED + 1))
@@ -81,6 +98,10 @@ run_check() {
         echo " [FAIL] $name"
         TESTS_FAILED=$((TESTS_FAILED + 1))
         FAILED_CHECKS+=("$name")
+        case "$*" in
+        *verify.py*) ;;
+        *) LAST_FAILED="$name" ;;
+        esac
         # a failure no longer hides the checks after it; WEX_STOP_ON_FAIL=1 gives the old stop at the first one
         if [ "${WEX_STOP_ON_FAIL:-0}" = 1 ]; then exit 1; fi
     fi

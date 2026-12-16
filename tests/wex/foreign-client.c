@@ -717,7 +717,7 @@ static int publish_external(const char *name)
     return 0;
 }
 
-struct resize_reply { uint32_t serial, stage, configure_serial; int x, y, width, height; };
+struct resize_reply { uint32_t serial, stage, configure_serial; int x, y, width, height; unsigned long ms; };
 struct frame_status {
 	unsigned status, replies, group, group_replies, focus, epoch, focus_replies;
 	unsigned configured_serial, configured_status, captured, capture_epoch;
@@ -762,7 +762,10 @@ static void foreign_resize(void *data, struct wex_window_v1 *obj, uint32_t seria
 {
 	struct frame_status *frame = data;
 	assert(frame->resize_count < 128);
-	frame->resize[frame->resize_count++] = (struct resize_reply){serial, stage, configure_serial, x, y, width, height};
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	frame->resize[frame->resize_count++] = (struct resize_reply){serial, stage, configure_serial, x, y, width, height,
+		(unsigned long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000};
 }
 static const struct wex_window_v1_listener frame_listener = {
 	.handle = frame_handle, .foreign_association = association,
@@ -1241,6 +1244,37 @@ resize_find(struct frame_status *status, uint32_t serial, uint32_t stage)
 	return NULL;
 }
 
+/* The native window whose configures a resize check reports when it fails (set by resize_test). */
+static struct wex_window_obj *resize_dump_target;
+
+/* A resize check that fails prints the whole status ring and both peers' last configure first (B301: the
+ * failure was seen once under load and a bare assert says nothing about which stage was missing or late). */
+static void
+resize_check_failed(struct frame_status *status, const char *expr, const char *file, int line)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	unsigned long now = (unsigned long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+	fprintf(stderr, "%s:%d: resize check failed: %s\n", file, line, expr);
+	fprintf(stderr, "status ring: %u entries (age = ms before this failure)\n", status->resize_count);
+	for (unsigned i = 0; i < status->resize_count; ++i) {
+		const struct resize_reply *r = &status->resize[i];
+		fprintf(stderr, "  [%u] serial %u stage %u configure %u pos %d,%d size %dx%d age %lu ms\n",
+			i, r->serial, r->stage, r->configure_serial, r->x, r->y, r->width, r->height, now - r->ms);
+	}
+	fprintf(stderr, "frame: last configured_foreign serial %u status %u, group %u, focus %u, captured %u\n",
+		status->configured_serial, status->configured_status, status->group, status->focus, status->captured);
+	if (resize_dump_target)
+		fprintf(stderr, "native: last configure serial %u size %dx%d, window %dx%d, configured %d\n",
+			resize_dump_target->configure_serial, resize_dump_target->configured_width,
+			resize_dump_target->configured_height, resize_dump_target->width,
+			resize_dump_target->height, resize_dump_target->configured);
+	fflush(stderr);
+	abort();
+}
+#define resize_assert(status, cond) \
+	do { if (!(cond)) resize_check_failed((status), #cond, __FILE__, __LINE__); } while (0)
+
 static void
 resize_buffer(struct wex_window_obj *window, int width, int height, uint32_t color)
 {
@@ -1272,7 +1306,7 @@ resize_wait(struct observer *bridge, struct wex_context *native,
 		usleep(50000);
 		scene_pump(bridge, native);
 	}
-	assert(resize_find(status, serial, stage));
+	resize_assert(status, resize_find(status, serial, stage));
 }
 
 /* BINT-1: a hosted native client that never answers a restore from maximized. The frame is maximized and the native follows,
@@ -1395,6 +1429,7 @@ resize_test(void)
 	struct frame_status status = {0};
 	assert(wex_context_init(&native, "wayland-0"));
 	map(&target, &native, "L2 resize target", true);
+	resize_dump_target = &target;
 	observe(&owner);
 	observe(&bridge);
 	struct item *item = find(&owner, "L2 resize target");
@@ -1414,7 +1449,7 @@ resize_test(void)
 	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
 	wex_window_v1_resize_foreign(frame.wex_win, 1, 5, 80, 90, 400, 300);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 1, WEX_WINDOW_V1_RESIZE_STAGE_UNAVAILABLE));
+	resize_assert(&status, resize_find(&status, 1, WEX_WINDOW_V1_RESIZE_STAGE_UNAVAILABLE));
 	wex_window_v1_activate(frame.wex_win);
 	scene_pump(&bridge, &native);
 	wex_window_v1_set_foreign_focus(frame.wex_win, 100, WEX_WINDOW_V1_FOCUS_TARGET_FRAME);
@@ -1430,20 +1465,20 @@ resize_test(void)
 	struct resize_reply *reply = resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_ACCEPTED);
 	assert(reply && reply->x == 160 && reply->y == 150 && reply->width == 320 && reply->height == 240);
 	assert(reply->configure_serial == target.configure_serial);
-	assert(!resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_ACKNOWLEDGED));
+	resize_assert(&status, !resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_ACKNOWLEDGED));
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 2, 20, 40, 240, 180);
 	pump(&bridge);
-	assert(resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_UNAVAILABLE));
+	resize_assert(&status, resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_UNAVAILABLE));
 	xdg_surface_ack_configure(target.xdg_surface, target.configure_serial);
 	assert(wl_display_roundtrip(native.display) >= 0);
 	pump(&bridge);
-	assert(resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_ACKNOWLEDGED));
-	assert(!resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_ACKNOWLEDGED));
+	resize_assert(&status, !resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	/* Committing only the acknowledged xdg state is still not a content
 	 * response. Neither a new buffer nor damage/viewport state was supplied. */
 	wl_surface_commit(target.surface);
 	scene_pump(&bridge, &native);
-	assert(!resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, !resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	/* The native client chooses a different size after acknowledging. */
 	resize_buffer(&target, 310, 230, 0xff0000ff);
 	scene_pump(&bridge, &native);
@@ -1458,18 +1493,18 @@ resize_test(void)
 	puts("PASS retained native pixels preserve visible output membership");
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 2, 21, 40, 310, 230);
 	pump(&bridge);
-	assert(!resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
+	resize_assert(&status, !resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
 	bool fractional = getenv("WEX_RESIZE_FRACTIONAL") != NULL;
 	resize_buffer(&frame, fractional ? 372 : 371, 290, 0xffffff00);
 	scene_pump(&bridge, &native);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 2, 20, 40, 310, 230);
 	pump(&bridge);
-	assert(!resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
+	resize_assert(&status, !resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
 	resize_buffer(&frame, fractional ? 371 : 370, 290, 0xffffff00);
 	scene_pump(&bridge, &native);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 2, 20, 40, 310, 230);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
+	resize_assert(&status, resize_find(&status, 2, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
 	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE && status.captured);
 	capture_scene("resize-complete");
 	if (fractional) {
@@ -1488,16 +1523,16 @@ resize_test(void)
 	uint32_t old_configure = target.configure_serial;
 	wex_window_v1_resize_foreign(frame.wex_win, 4, 10, 170, 160, 350, 270);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 3, WEX_WINDOW_V1_RESIZE_STAGE_SUPERSEDED));
+	resize_assert(&status, resize_find(&status, 3, WEX_WINDOW_V1_RESIZE_STAGE_SUPERSEDED));
 	xdg_surface_ack_configure(target.xdg_surface, old_configure);
 	wex_window_commit_buffer(&target);
 	scene_pump(&bridge, &native);
-	assert(!resize_find(&status, 4, WEX_WINDOW_V1_RESIZE_STAGE_ACKNOWLEDGED));
-	assert(!resize_find(&status, 4, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, !resize_find(&status, 4, WEX_WINDOW_V1_RESIZE_STAGE_ACKNOWLEDGED));
+	resize_assert(&status, !resize_find(&status, 4, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	wex_window_v1_cancel_foreign_resize(frame.wex_win, 3);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 3, 20, 40, 310, 230);
 	pump(&bridge);
-	assert(resize_find(&status, 3, WEX_WINDOW_V1_RESIZE_STAGE_STALE));
+	resize_assert(&status, resize_find(&status, 3, WEX_WINDOW_V1_RESIZE_STAGE_STALE));
 	wex_window_v1_cancel_foreign_resize(frame.wex_win, 4);
 	scene_pump(&bridge, &native);
 	reply = resize_find(&status, 4, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK);
@@ -1506,7 +1541,7 @@ resize_test(void)
 	scene_pump(&bridge, &native);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 4, 20, 40, 310, 230);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 4, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
+	resize_assert(&status, resize_find(&status, 4, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
 	puts("PASS superseded configure and stale cancel/commit cannot override current rollback");
 
 	/* Fixed clients and independent per-axis limits are read fresh. */
@@ -1522,7 +1557,7 @@ resize_test(void)
 	scene_pump(&bridge, &native);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 5, 20, 40, 310, 230);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 5, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
+	resize_assert(&status, resize_find(&status, 5, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
 	xdg_toplevel_set_min_size(target.xdg_toplevel, 120, 90);
 	xdg_toplevel_set_max_size(target.xdg_toplevel, 0, 240);
 	wl_surface_commit(target.surface);
@@ -1533,25 +1568,25 @@ resize_test(void)
 	assert(reply && reply->width == 350 && reply->height == 240);
 	/* Ignore the first configure: timeout must request coherent rollback. */
 	resize_wait(&bridge, &native, &status, 6, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK);
-	assert(resize_find(&status, 6, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK));
+	resize_assert(&status, resize_find(&status, 6, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK));
 	resize_ack_buffer(&target);
 	scene_pump(&bridge, &native);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 6, 20, 40, 310, 230);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 6, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
+	resize_assert(&status, resize_find(&status, 6, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
 	puts("PASS fixed/one-axis limits and ignored configure bounded rollback");
 
 	wex_window_v1_resize_foreign(frame.wex_win, 7, 10, 170, 160, 350, 240);
 	scene_pump(&bridge, &native);
 	wex_window_v1_set_foreign_focus(frame.wex_win, 101, WEX_WINDOW_V1_FOCUS_TARGET_NATIVE);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 7, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK));
+	resize_assert(&status, resize_find(&status, 7, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK));
 	assert(!status.captured);
 	resize_ack_buffer(&target);
 	scene_pump(&bridge, &native);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 7, 20, 40, 310, 230);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 7, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
+	resize_assert(&status, resize_find(&status, 7, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
 	assert(status.focus == WEX_WINDOW_V1_FOCUS_TARGET_NATIVE);
 	wex_window_v1_set_foreign_focus(frame.wex_win, 102, WEX_WINDOW_V1_FOCUS_TARGET_FRAME);
 	wex_window_v1_capture_foreign_pointer(frame.wex_win, 102, 1);
@@ -1559,7 +1594,7 @@ resize_test(void)
 	wex_window_v1_resize_foreign(frame.wex_win, 8, 10, 170, 160, 350, 240);
 	scene_pump(&bridge, &native);
 	resize_wait(&bridge, &native, &status, 8, WEX_WINDOW_V1_RESIZE_STAGE_FAILED);
-	assert(resize_find(&status, 8, WEX_WINDOW_V1_RESIZE_STAGE_FAILED));
+	resize_assert(&status, resize_find(&status, 8, WEX_WINDOW_V1_RESIZE_STAGE_FAILED));
 	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_DETACHED && !status.captured);
 	puts("PASS focus loss cancels without stealing focus; ignored rollback safely detaches and releases capture");
 
@@ -1589,13 +1624,13 @@ resize_test(void)
 	xdg_surface_ack_configure(target.xdg_surface, target.configure_serial);
 	wl_surface_commit(target.surface);
 	scene_pump(&bridge, &native);
-	assert(!resize_find(&status, 18, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, !resize_find(&status, 18, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	wex_window_commit_buffer(&target);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 18, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, resize_find(&status, 18, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 18, 20, 40, 310, 230);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 18, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
+	resize_assert(&status, resize_find(&status, 18, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
 	/* State-only forward commits remain unready. Rollback may confirm the
 	 * exact retained original buffer, but only after its own ack and commit. */
 	wex_window_v1_resize_foreign(frame.wex_win, 19, 10, 170, 160, 350, 270);
@@ -1603,24 +1638,24 @@ resize_test(void)
 	xdg_surface_ack_configure(target.xdg_surface, target.configure_serial);
 	wl_surface_commit(target.surface);
 	scene_pump(&bridge, &native);
-	assert(!resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, !resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	wex_window_v1_cancel_foreign_resize(frame.wex_win, 19);
 	scene_pump(&bridge, &native);
 	wl_surface_commit(target.surface);
 	scene_pump(&bridge, &native);
-	assert(!resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, !resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	xdg_surface_ack_configure(target.xdg_surface, target.configure_serial);
 	assert(wl_display_roundtrip(native.display) >= 0);
 	pump(&bridge);
-	assert(!resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+	resize_assert(&status, !resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 	wl_surface_commit(target.surface);
 	scene_pump(&bridge, &native);
 	reply = resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY);
 	assert(reply && reply->width == 310 && reply->height == 230);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 19, 20, 40, 310, 230);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
-	assert(!resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
+	resize_assert(&status, resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
+	resize_assert(&status, !resize_find(&status, 19, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
 	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE && status.captured);
 	puts("PASS retained original buffer rollback requires acknowledged surface commit, never forward readiness");
 	int x = 170, y = 160, width = 310, height = 230;
@@ -1640,10 +1675,10 @@ resize_test(void)
 		xdg_surface_ack_configure(target.xdg_surface, target.configure_serial);
 		resize_buffer(&target, w, h, 0xff0000ff);
 		scene_pump(&bridge, &native);
-		assert(resize_find(&status, 20 + i, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
+		resize_assert(&status, resize_find(&status, 20 + i, WEX_WINDOW_V1_RESIZE_STAGE_NATIVE_READY));
 		wex_window_v1_commit_foreign_resize(frame.wex_win, 20 + i, 20, 40, w, h);
 		scene_pump(&bridge, &native);
-		assert(resize_find(&status, 20 + i, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
+		resize_assert(&status, resize_find(&status, 20 + i, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE));
 		struct item *actual = find(&bridge, "L2 resize target");
 		assert(actual->x == x && actual->y == y && actual->width == w && actual->height == h);
 		assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_ACTIVE);
@@ -1655,19 +1690,19 @@ resize_test(void)
 	scene_pump(&bridge, &native);
 	wex_window_v1_capture_foreign_pointer(frame.wex_win, 103, 0);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 30, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK));
+	resize_assert(&status, resize_find(&status, 30, WEX_WINDOW_V1_RESIZE_STAGE_ROLLING_BACK));
 	resize_ack_buffer(&target);
 	scene_pump(&bridge, &native);
 	wex_window_v1_commit_foreign_resize(frame.wex_win, 30, 20, 40, width, height);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 30, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
+	resize_assert(&status, resize_find(&status, 30, WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED));
 	assert(!status.captured && status.focus == WEX_WINDOW_V1_FOCUS_TARGET_FRAME);
 	wex_window_v1_capture_foreign_pointer(frame.wex_win, 103, 1);
 	wex_window_v1_resize_foreign(frame.wex_win, 31, 10, x, y, width + 10, height + 10);
 	scene_pump(&bridge, &native);
 	wex_window_finish(&target);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 31, WEX_WINDOW_V1_RESIZE_STAGE_FAILED));
+	resize_assert(&status, resize_find(&status, 31, WEX_WINDOW_V1_RESIZE_STAGE_FAILED));
 	assert(status.group == WEX_WINDOW_V1_GROUP_STATUS_DETACHED && !status.captured);
 	puts("PASS explicit capture release rolls back; native teardown releases retained buffers and listeners");
 	map(&target, &native, "L2 resize replacement", true);
@@ -1686,7 +1721,7 @@ resize_test(void)
 	target.defer_configure = true;
 	wex_window_v1_resize_foreign(frame.wex_win, 32, 10, 170, 160, 260, 200);
 	scene_pump(&bridge, &native);
-	assert(resize_find(&status, 32, WEX_WINDOW_V1_RESIZE_STAGE_ACCEPTED));
+	resize_assert(&status, resize_find(&status, 32, WEX_WINDOW_V1_RESIZE_STAGE_ACCEPTED));
 	wex_window_finish(&frame);
 	scene_pump(&bridge, &native);
 	pump(&owner);
