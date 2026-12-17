@@ -435,20 +435,17 @@ handle_request_minimize(struct wl_listener *listener, void *data)
 	view_minimize(view, event->minimize);
 }
 
-/* The axes that the client asked for last; wlroots has them in its state. */
-static enum view_axis
-requested_maximized_axes(struct view *view)
+/*
+ * Whether the client asked to be maximized; wlroots has that in its state. Only
+ * as a whole: a client is not told of one direction (xwayland_view_maximize()),
+ * and wlroots 0.18 sends no event when a half of the state changes.
+ */
+static bool
+maximize_requested(struct view *view)
 {
 	struct wlr_xwayland_surface *xsurface = xwayland_surface_from_view(view);
-	enum view_axis axis = VIEW_AXIS_NONE;
 
-	if (xsurface->maximized_horz) {
-		axis |= VIEW_AXIS_HORIZONTAL;
-	}
-	if (xsurface->maximized_vert) {
-		axis |= VIEW_AXIS_VERTICAL;
-	}
-	return axis;
+	return xsurface->maximized_horz && xsurface->maximized_vert;
 }
 
 static void
@@ -471,7 +468,8 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 	 * Not a toggle: view->maximized differs from the client's state
 	 * after a change in full screen, which view_maximize() ignores.
 	 */
-	view_maximize(view, requested_maximized_axes(view),
+	view_maximize(view, maximize_requested(view) ?
+		VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
 		/*store_natural_geometry*/ true);
 }
 
@@ -483,11 +481,15 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
 	if (!view->mapped) {
 		ensure_initial_geometry_and_output(view);
 	}
-	enum view_axis axis = requested_maximized_axes(view);
+	bool maximized = maximize_requested(view);
 	view_set_fullscreen(view, fullscreen);
-	if (!fullscreen) {
-		/* changed by the client while in full screen */
-		view_maximize(view, axis, /*store_natural_geometry*/ false);
+	if (!fullscreen && maximized != (view->maximized == VIEW_AXIS_BOTH)) {
+		/*
+		 * Changed by the client while in full screen. A view that the
+		 * user maximized in one direction keeps that.
+		 */
+		view_maximize(view, maximized ? VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
+			/*store_natural_geometry*/ false);
 	}
 }
 
