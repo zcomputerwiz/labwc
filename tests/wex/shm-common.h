@@ -11,6 +11,7 @@
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "wlr-virtual-pointer-unstable-v1-client-protocol.h"
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
 
 struct wex_context {
 	struct wl_display *display;
@@ -29,6 +30,7 @@ struct wex_context {
 	struct wex_window_manager_v1 *wex_window_manager;
 	uint32_t wex_window_manager_version;
 	struct wp_alpha_modifier_v1 *alpha_modifier;
+	struct wp_fractional_scale_manager_v1 *fractional_scale_manager;
 	struct wp_pointer_warp_v1 *pointer_warp;
 	struct zwlr_virtual_pointer_manager_v1 *virtual_pointer_manager;
 	struct zwp_virtual_keyboard_manager_v1 *virtual_keyboard_manager;

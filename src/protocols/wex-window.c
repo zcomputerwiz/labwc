@@ -1803,7 +1803,6 @@ handle_wex_window_cancel_foreign_resize(struct wl_client *client, struct wl_reso
 }
 
 struct wex_corner_piece {
-	struct wlr_scene_surface *scene_surface;
 	struct wlr_scene_buffer *buffer;
 	struct wlr_box box;
 	struct wl_listener destroy;
@@ -1933,7 +1932,6 @@ corner_piece_destroyed(struct wl_listener *listener, void *data)
 	struct wex_corner_piece *piece = wl_container_of(listener, piece, destroy);
 	wl_list_remove(&piece->destroy.link);
 	piece->buffer = NULL;
-	piece->scene_surface = NULL;
 }
 
 static void
@@ -2337,25 +2335,22 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 					if (win->corner_pieces) {
 						win->num_corner_pieces = count;
 						for (size_t i = 0; i < count; i++) {
-							struct wlr_scene_surface *scene_surface =
-								wlr_scene_surface_create(win->corner_tree, surface);
-							if (!scene_surface) {
+							/* a plain buffer fed from the surface, not another scene surface of it: wlroots
+							 * gives every scene surface a vote on the surface's output scale (BINT-27), and
+							 * the piece keeps its own crop across commits */
+							struct wlr_scene_buffer *piece =
+								wex_surface_piece_create(win->corner_tree, surface);
+							if (!piece) {
 								break;
 							}
-							win->corner_pieces[i].scene_surface = scene_surface;
-							win->corner_pieces[i].buffer = scene_surface->buffer;
+							win->corner_pieces[i].buffer = piece;
 							win->corner_pieces[i].win = win;
 							win->corner_pieces[i].destroy.notify = corner_piece_destroyed;
-							wl_signal_add(&scene_surface->buffer->node.events.destroy,
+							wl_signal_add(&piece->node.events.destroy,
 								&win->corner_pieces[i].destroy);
-							node_descriptor_create(&scene_surface->buffer->node,
-								LAB_NODE_DESC_VIEW, win->view);
-							scene_surface->buffer->point_accepts_input = corner_piece_accepts_input;
+							node_descriptor_create(&piece->node, LAB_NODE_DESC_VIEW, win->view);
+							piece->point_accepts_input = corner_piece_accepts_input;
 						}
-						/* each scene surface resets its crop on commit: our listener must run after theirs */
-						wl_list_remove(&win->surface_commit.link);
-						win->surface_commit.notify = handle_window_surface_commit;
-						wl_signal_add(&surface->events.commit, &win->surface_commit);
 					}
 				}
 			}
@@ -2363,7 +2358,9 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 			if (win->corner_pieces) {
 				for (size_t i = 0; i < count; i++) {
 					win->corner_pieces[i].box = slices[i];
-					wex_surface_crop_buffer(win->corner_pieces[i].buffer, surface, slices[i]);
+					if (win->corner_pieces[i].buffer) {
+						wex_surface_piece_set_crop(win->corner_pieces[i].buffer, slices[i]);
+					}
 				}
 			}
 		}
@@ -2873,7 +2870,7 @@ struct wex_thumbnail_record {
 struct wex_thumb_mirror {
 	struct wl_list link; /* entry->mirrors */
 	struct wlr_surface *surface;
-	struct wlr_scene_surface *scene_surface;
+	struct wlr_scene_buffer *buffer; /* a piece (wex_surface_piece_create): no scale vote (BINT-27) */
 	struct wl_listener node_destroy;
 	bool seen;
 };
@@ -2974,8 +2971,8 @@ thumbnail_mirror_destroy(struct wex_thumb_mirror *mirror)
 		wl_list_remove(&mirror->node_destroy.link);
 		wl_list_init(&mirror->node_destroy.link);
 	}
-	if (mirror->scene_surface && mirror->scene_surface->buffer) {
-		wlr_scene_node_destroy(&mirror->scene_surface->buffer->node);
+	if (mirror->buffer) {
+		wlr_scene_node_destroy(&mirror->buffer->node);
 	}
 	wl_list_remove(&mirror->link);
 	free(mirror);
@@ -2990,29 +2987,26 @@ thumbnail_mirror_get(struct wex_thumbnail_entry *entry, struct wlr_surface *surf
 			return mirror;
 		}
 	}
-	struct wlr_scene_surface *scene_surface =
-		wlr_scene_surface_create(entry->dest_win->thumbnail_tree, surface);
-	if (!scene_surface) {
+	struct wlr_scene_buffer *piece =
+		wex_surface_piece_create(entry->dest_win->thumbnail_tree, surface);
+	if (!piece) {
 		return NULL;
 	}
-	if (scene_surface->buffer) {
-		/* A mirror keeps the surface's corner clip; thumbnails always filter linearly. */
-		struct wex_surface_effects *fx = find_surface_effects(surface);
-		if (fx) {
-			surface_effects_add_buffer(fx, scene_surface->buffer, true);
-		}
-		wlr_scene_buffer_set_filter_mode(scene_surface->buffer,
-			WLR_SCALE_FILTER_BILINEAR);
+	/* A mirror keeps the surface's corner clip; thumbnails always filter linearly. */
+	struct wex_surface_effects *fx = find_surface_effects(surface);
+	if (fx) {
+		surface_effects_add_buffer(fx, piece, true);
 	}
+	wlr_scene_buffer_set_filter_mode(piece, WLR_SCALE_FILTER_BILINEAR);
 	mirror = znew(*mirror);
 	if (!mirror) {
-		wlr_scene_node_destroy(&scene_surface->buffer->node);
+		wlr_scene_node_destroy(&piece->node);
 		return NULL;
 	}
 	mirror->surface = surface;
-	mirror->scene_surface = scene_surface;
+	mirror->buffer = piece;
 	mirror->node_destroy.notify = handle_mirror_node_destroy;
-	wl_signal_add(&scene_surface->buffer->node.events.destroy, &mirror->node_destroy);
+	wl_signal_add(&piece->node.events.destroy, &mirror->node_destroy);
 	wl_list_insert(&entry->mirrors, &mirror->link);
 	return mirror;
 }
@@ -3022,8 +3016,8 @@ thumbnail_entry_disable_all(struct wex_thumbnail_entry *entry)
 {
 	struct wex_thumb_mirror *mirror;
 	wl_list_for_each(mirror, &entry->mirrors, link) {
-		if (mirror->scene_surface && mirror->scene_surface->buffer) {
-			scene_node_set_enabled(&mirror->scene_surface->buffer->node, false);
+		if (mirror->buffer) {
+			scene_node_set_enabled(&mirror->buffer->node, false);
 		}
 	}
 }
@@ -3124,11 +3118,11 @@ static void
 thumbnail_apply_piece(struct wex_thumb_mirror *mirror,
 		const struct thumbnail_piece_layout *layout, float opacity)
 {
-	if (!mirror || !mirror->scene_surface || !mirror->scene_surface->buffer) {
+	if (!mirror || !mirror->buffer) {
 		return;
 	}
 
-	struct wlr_scene_buffer *sb = mirror->scene_surface->buffer;
+	struct wlr_scene_buffer *sb = mirror->buffer;
 	if (!layout->visible) {
 		scene_node_set_enabled(&sb->node, false);
 		return;
@@ -3255,8 +3249,8 @@ apply_thumbnail_geometry(struct wex_thumbnail_entry *entry)
 
 		/* Keep the mirrors in paint order (bottom-to-top). */
 		if (prev_mirror) {
-			wlr_scene_node_place_above(&mirror->scene_surface->buffer->node,
-				&prev_mirror->scene_surface->buffer->node);
+			wlr_scene_node_place_above(&mirror->buffer->node,
+				&prev_mirror->buffer->node);
 		}
 		prev_mirror = mirror;
 

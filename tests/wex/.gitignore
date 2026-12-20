@@ -6,6 +6,7 @@ policy-client
 foreign-client
 handle-client
 corner-client
+scale-edge-client
 frame-client
 surface-effects-client
 geometry-source-client

@@ -299,6 +299,9 @@ registry_handle_global(void *data, struct wl_registry *registry,
 		ctx->wex_window_manager_version = version;
 		ctx->wex_window_manager = wl_registry_bind(registry, name,
 			&wex_window_manager_v1_interface, version < 18 ? version : 18);
+	} else if (strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
+		ctx->fractional_scale_manager = wl_registry_bind(registry, name,
+			&wp_fractional_scale_manager_v1_interface, 1);
 	} else if (strcmp(interface, wp_alpha_modifier_v1_interface.name) == 0) {
 		ctx->alpha_modifier = wl_registry_bind(registry, name,
 			&wp_alpha_modifier_v1_interface, 1);
@@ -381,6 +384,9 @@ wex_context_finish(struct wex_context *ctx)
 	}
 	if (ctx->alpha_modifier) {
 		wp_alpha_modifier_v1_destroy(ctx->alpha_modifier);
+	}
+	if (ctx->fractional_scale_manager) {
+		wp_fractional_scale_manager_v1_destroy(ctx->fractional_scale_manager);
 	}
 	if (ctx->wex_window_manager) {
 		wex_window_manager_v1_destroy(ctx->wex_window_manager);
