@@ -241,6 +241,20 @@ change_arm(struct wex_scene *scene)
 	wl_event_source_timer_update(scene->change_timer, 4000);
 }
 
+/* The three listeners that make the native's root the hosted frame's output and scale voter: off the native root's signals
+ * (wex_scene_destroy and the root's own destruction both call this: the signal lists must be empty when a node goes) */
+static void
+native_voter_detach(struct wex_scene *scene)
+{
+	if (!scene->native_output_enter.notify) {
+		return;
+	}
+	wl_list_remove(&scene->native_output_enter.link);
+	wl_list_remove(&scene->native_output_leave.link);
+	wl_list_remove(&scene->native_outputs_update.link);
+	scene->native_output_enter.notify = NULL;
+}
+
 static void
 buffer_destroyed(struct wl_listener *listener, void *data)
 {
@@ -250,6 +264,9 @@ buffer_destroyed(struct wl_listener *listener, void *data)
 	if (watch->extra && watch->extra->notify) {
 		wl_list_remove(&watch->extra->link);
 		watch->extra->notify = NULL;
+	}
+	if (watch->owner && watch == &watch->owner->native_root) {
+		native_voter_detach(watch->owner);
 	}
 	if (watch->owner && watch->owner->frame->scene == watch->owner) {
 		wex_window_drop_scene(watch->owner->frame);
@@ -289,16 +306,16 @@ ring_accepts_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
 	return false;
 }
 
+static void native_voter_assert(struct wex_scene *scene);
+
 static void
 crop_piece(struct wex_scene *scene, unsigned i, struct wlr_box box)
 {
 	struct wlr_scene_buffer *buffer = scene->ring[i].buffer;
-	struct wlr_surface *surface = scene->frame->view->surface;
 	scene->pieces[i] = box;
 	if (!buffer) {
 		return;
 	}
-	(void)surface;
 	wex_surface_piece_set_crop(buffer, box);
 }
 
@@ -317,7 +334,13 @@ apply_ring(struct wex_scene *scene)
 		scene->frame_width = width;
 		scene->frame_height = height;
 	}
+	bool was_enabled = scene->root.buffer->node.enabled;
 	wlr_scene_node_set_enabled(&scene->root.buffer->node, false);
+	if (was_enabled) {
+		/* disabling the frame's root, a scene surface, sent the frame wl_surface.leave for its outputs; the native's root
+		 * is on them already and will not say so again */
+		native_voter_assert(scene);
+	}
 	/* Each piece is clipped to the frame's buffer: a frame still smaller than the box (N3) would otherwise give a piece
 	 * a source box reaching past the texture. */
 	struct wlr_box frame_box = {0, 0, width, height};
@@ -441,6 +464,25 @@ native_voter_sync(struct wex_scene *scene)
 	double scale = root->primary_output->output->scale;
 	wlr_fractional_scale_v1_notify_scale(surface, scale);
 	wlr_surface_set_preferred_buffer_scale(surface, ceil(scale));
+}
+
+/* The frame is on the outputs the native root is on, and has its scale: for the moment the frame's own root stops voting
+ * (hosting; a frame whose root was enabled again) and nothing else would send the enter */
+static void
+native_voter_assert(struct wex_scene *scene)
+{
+	struct wlr_scene_buffer *root = scene->native_root.buffer;
+	struct wlr_surface *surface = scene->frame->view->surface;
+	if (!root || !surface) {
+		return;
+	}
+	struct wlr_scene_output *output;
+	wl_list_for_each(output, &scene->frame->manager->server->scene->outputs, link) {
+		if (root->active_outputs & (1ull << output->index)) {
+			wlr_surface_send_enter(surface, output->output);
+		}
+	}
+	native_voter_sync(scene);
 }
 
 static void
@@ -934,6 +976,7 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	wlr_scene_node_set_position(&native->scene_tree->node, client->x - geometry.x, client->y - geometry.y);
 	wlr_scene_node_set_enabled(&view->scene_tree->node, true);
 	apply_ring(scene);
+	native_voter_assert(scene);
 	if (handover) {
 		wex_foreign_request_state(native, handover, 1);
 	}
@@ -971,12 +1014,7 @@ wex_scene_destroy(struct wex_scene *scene)
 	if (scene->restore_parent) wl_list_remove(&scene->parent_destroy.link);
 	wl_list_remove(&scene->commit.link);
 	if (scene->native_frame_done.notify) wl_list_remove(&scene->native_frame_done.link);
-	if (scene->native_output_enter.notify) {
-		wl_list_remove(&scene->native_output_enter.link);
-		wl_list_remove(&scene->native_output_leave.link);
-		wl_list_remove(&scene->native_outputs_update.link);
-		scene->native_output_enter.notify = NULL;
-	}
+	native_voter_detach(scene);
 	if (scene->root.buffer) {
 		wl_list_remove(&scene->root.destroy.link);
 		wlr_scene_node_set_enabled(&scene->root.buffer->node, true);
