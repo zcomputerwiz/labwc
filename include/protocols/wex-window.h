@@ -162,6 +162,8 @@ int wex_view_corner_radius(const struct view *view); /* 0..32, foreign frame as 
 /* Takes the exclusive zones of the shell windows on the output off usable_area. */
 void wex_window_manager_apply_exclusive(struct output *output, struct wlr_box *usable_area);
 void wex_foreign_window_update(struct view *view);
+/* what a frame covers of its output: the view axis it is maximized on, both when it is full screen (BINT-23) */
+int wex_view_fills_output(struct view *view);
 bool wex_client_is_privileged(const struct wl_client *client, struct server *server);
 /* Shell keys (v15). keyboard.c, for each key while the seat is not locked: true when the key went to the shell, so
  * the focused client must not get it. keysym: without modifiers (level 1); modifiers: WLR_MODIFIER_* held. */

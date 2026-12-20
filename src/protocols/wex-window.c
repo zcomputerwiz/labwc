@@ -343,7 +343,7 @@ adopt_retry(struct wex_window *frame)
 	/* A maximized frame's client box is the output's: the native was asked for it, and one that rounds (whole cells)
 	 * stays inside it, with no foreign update, so the frame stays at the output's size (insisting on the exact size
 	 * left the frame hidden, B234's shape). Elsewhere the frame follows the size the native chose. */
-	bool maximized = frame->view->maximized == VIEW_AXIS_BOTH;
+	bool maximized = wex_view_fills_output(frame->view) == VIEW_AXIS_BOTH;
 	/* Only an answer within the box: a larger size answers another configure (labwc's own maximize, a transaction's
 	 * request racing the adoption), and adopting it made the shell's frame follow a size nobody asked for (a frame
 	 * being maximized was taken for a restored one, then restored to the maximized size). Wait for the answer to the
@@ -3998,4 +3998,13 @@ wex_window_manager_finish(struct server *server)
 	wl_list_remove(&manager->display_destroy.link);
 	free(manager);
 	server->wex_window_manager = NULL;
+}
+
+/* A full-screen frame covers its output as a maximized one does, and a native hosted in it stays inside the box it was asked
+ * for instead of the frame following the size the native snapped to (BINT-23: the full-screen frame's layout timed out
+ * after 2 s on 1278x793 against 1280x800). The compositor sets one state or the other, not both. */
+int
+wex_view_fills_output(struct view *view)
+{
+	return view->fullscreen ? VIEW_AXIS_BOTH : view->maximized;
 }

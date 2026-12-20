@@ -614,7 +614,7 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 	 * expect an impossible frame (1716x1036 for a maximized 1288x778, or a negative size) and time out or worse. */
 	int right = scene->frame_width ? scene->frame_width - scene->client.x - scene->client.width : -1;
 	int bottom = scene->frame_height ? scene->frame_height - scene->client.y - scene->client.height : -1;
-	if (scene->frame->view->maximized == VIEW_AXIS_BOTH && scene->laid_out_maximized == VIEW_AXIS_BOTH) {
+	if (wex_view_fills_output(scene->frame->view) == VIEW_AXIS_BOTH && scene->laid_out_maximized == VIEW_AXIS_BOTH) {
 		/* A maximized frame's client box (one laid out for the maximized state; the safety cap's box is the old
 		 * state's, so that one takes the native's size below) is the output's: the box stays and the native is asked
 		 * for it, once per box;
@@ -638,7 +638,7 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 			wlr_log(WLR_ERROR, "wex: hosted group kept, native %dx%d asked for the maximized frame's client box %dx%d (%s)",
 				width, height, scene->client.width, scene->client.height, why);
 		}
-		scene->laid_out_maximized = scene->frame->view->maximized;
+		scene->laid_out_maximized = wex_view_fills_output(scene->frame->view);
 		keep_clear(scene);
 		scene_lay_scale(scene, scale > 0 ? scale : frame_scale(scene));
 		apply_ring(scene);
@@ -655,7 +655,7 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 	scene->client.height = height < room_height ? height : room_height;
 	wlr_log(WLR_ERROR, "wex: hosted group kept with the native's own size %dx%d, client %d,%d %dx%d (%s)",
 		width, height, scene->client.x, scene->client.y, scene->client.width, scene->client.height, why);
-	scene->laid_out_maximized = scene->frame->view->maximized;
+	scene->laid_out_maximized = wex_view_fills_output(scene->frame->view);
 	keep_clear(scene);
 	/* the scale the layout is for: a timed-out transaction's own (the output may have changed again meanwhile, and the
 	 * next transaction scales the margins from it), else the frame's */
@@ -680,7 +680,7 @@ keep_timer_fired(void *data)
 		if (scene->keep_since && scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 200);
 		return 0;
 	}
-	if (scene->keep_since && scene->frame->view->maximized != scene->laid_out_maximized) {
+	if (scene->keep_since && wex_view_fills_output(scene->frame->view) != scene->laid_out_maximized) {
 		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's maximized state changed, no layout "
 			"followed (safety cap)");
 		keep_clear(scene);
@@ -719,7 +719,7 @@ native_committed(struct wl_listener *listener, void *data)
 	 * the first such commit the group is kept for at most two seconds, the transaction's own timeout; a request that
 	 * never comes (or a native that never answers the restore, KNOWN_BUGS B215) ends here as it did before, with the drop
 	 * below, and logs. */
-	if (scene->frame->view->maximized != scene->laid_out_maximized) {
+	if (wex_view_fills_output(scene->frame->view) != scene->laid_out_maximized) {
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		uint64_t msec = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
@@ -814,7 +814,7 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	scene->frame = frame;
 	scene->native = native;
 	scene->client = *client;
-	scene->laid_out_maximized = scene->frame->view->maximized;
+	scene->laid_out_maximized = wex_view_fills_output(scene->frame->view);
 	keep_clear(scene);
 	scene_lay_scale(scene, frame_scale(scene));
 	scene->restore_decor = view_get_ssd_mode(native);
@@ -1231,7 +1231,7 @@ resize_timeout(void *data)
 	if (automatic && frame_missing && scene->resize->has_extent) {
 		struct resize_transaction *resize = scene->resize;
 		struct view *native = scene->native;
-		bool maximized = scene->frame->view->maximized == VIEW_AXIS_BOTH;
+		bool maximized = wex_view_fills_output(scene->frame->view) == VIEW_AXIS_BOTH;
 		int tolerance = resize->extent_tolerance;
 		bool stuck = resize->test_stuck;
 		bool answered = resize->ready;   /* read before resize_finish frees the transaction */
@@ -1247,7 +1247,7 @@ resize_timeout(void *data)
 		float layout_scale = resize->scale;
 		resize_finish(scene, WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE);   /* ACTIVE: the group exists at Wine's box */
 		scene_lay_scale(scene, layout_scale);
-		scene->laid_out_maximized = scene->frame->view->maximized;
+		scene->laid_out_maximized = wex_view_fills_output(scene->frame->view);
 		keep_clear(scene);
 		if (maximized) scene->asked = scene->client;   /* the transaction asked the native for this box already */
 		/* A native of its own size outside a maximized frame: the box takes it with the request's margins (the shell
@@ -1508,7 +1508,7 @@ reconfigure_commit(struct wex_scene *scene)
 	/* A maximized frame never follows: its box is the output's and Wine's maximized frame does not change size. A native
 	 * that answers it smaller (rounding to whole cells) stays inside the box; asking the frame to shrink to it ended every
 	 * such transaction in its timeout (BINT-3, a native rounding to 7 px). */
-	bool maximized = scene->frame->view->maximized == VIEW_AXIS_BOTH;
+	bool maximized = wex_view_fills_output(scene->frame->view) == VIEW_AXIS_BOTH;
 	bool inside = scene->native->current.width > 0 && scene->native->current.height > 0 &&
 		scene->native->current.width <= client->width && scene->native->current.height <= client->height;
 	if ((scene->native->current.width != client->width || scene->native->current.height != client->height) &&
@@ -1544,7 +1544,7 @@ reconfigure_commit(struct wex_scene *scene)
 		scene->frame_width = resize->frame_width;
 		scene->frame_height = resize->frame_height;
 	}
-	scene->laid_out_maximized = scene->frame->view->maximized;
+	scene->laid_out_maximized = wex_view_fills_output(scene->frame->view);
 	keep_clear(scene);
 	scene_lay_scale(scene, resize->scale);   /* the layout's own scale (C5), with the frame's now (R1) */
 	bool test_arm = false;
@@ -1590,7 +1590,7 @@ scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_bo
 	 * restore came back at the maximized size). BINT-4's stale layouts come with the state unchanged. */
 	uint32_t laid = scale120(scene->scale);
 	bool stale = extent && !from_bound && extent->scale120 == laid && frame_scale_changed(scene) &&
-		scene->frame->view && scene->frame->view->maximized == scene->laid_out_maximized;
+		scene->frame->view && wex_view_fills_output(scene->frame->view) == scene->laid_out_maximized;
 	if (wex_scene_matches(scene, client)) {
 		/* a stale same-box layout says nothing new: a refused newer one stays for S2 (review S3) */
 		if (!from_bound && !stale) refused_clear(scene, "a request for the box the group has");
@@ -1787,7 +1787,7 @@ wex_scene_resize(struct wex_window *frame, uint32_t serial, uint32_t edges,
 	resize->requested = *desired;
 	/* Maximized clients such as foot fill the available pixels; their floating
 	 * character-cell increments apply again when restoring the normal window. */
-	bool maximized = frame->view->maximized == VIEW_AXIS_BOTH;
+	bool maximized = wex_view_fills_output(frame->view) == VIEW_AXIS_BOTH;
 	resize->requested.width = constrain_axis(desired->width, hints.min_width, hints.max_width,
 		hints.base_width, maximized ? 1 : hints.width_inc);
 	resize->requested.height = constrain_axis(desired->height, hints.min_height, hints.max_height,
@@ -1836,7 +1836,7 @@ wex_scene_commit_resize(struct wex_window *frame, uint32_t serial, const struct 
 	struct wlr_box actual = resize->actual, geometry;
 	uint32_t stage = resize->rollback ? WEX_WINDOW_V1_RESIZE_STAGE_CANCELLED : WEX_WINDOW_V1_RESIZE_STAGE_COMPLETE;
 	scene->client = *client;
-	scene->laid_out_maximized = scene->frame->view->maximized;
+	scene->laid_out_maximized = wex_view_fills_output(scene->frame->view);
 	keep_clear(scene);
 	scene->native->wex_geometry_serial = 0;
 	/* Nothing is presented between these node updates: both surface commits
