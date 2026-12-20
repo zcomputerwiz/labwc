@@ -1786,6 +1786,13 @@ view_set_fullscreen(struct view *view, bool fullscreen)
 	}
 
 	set_fullscreen(view, fullscreen);
+	if (view->wex_window && view->wex_window->scene &&
+			wex_scene_server_decorated(view->wex_window->scene)) {
+		/* the hosted native fills its box with its frame, as it does maximized (view_maximize): not in full screen of its
+		 * own, it would only be told to cover the monitor; as a plain floating toplevel it snaps to its increments */
+		set_maximized(wex_scene_native(view->wex_window->scene),
+			fullscreen ? VIEW_AXIS_BOTH : view->maximized);
+	}
 	if (view_is_floating(view)) {
 		view_apply_natural_geometry(view);
 	} else {
