@@ -858,6 +858,18 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	 * hidden. Otherwise an intermediate NONE snapshot looks like a CSD change
 	 * to a shell, even though the following snapshot reports SERVER again.
 	 * All allocations/listeners are ready and no fallible operation remains. */
+	/* BINT-24: a native that was full screen or maximized on its own before it was hosted (foot --fullscreen: its request
+	 * came before any frame) hands the state over: the frame decides from here, and the shell is told as for a request
+	 * made after the adoption. */
+	uint32_t handover = 0;
+	if (native->fullscreen) {
+		handover |= 1;
+		view_set_fullscreen(native, false);
+	}
+	if (native->maximized != VIEW_AXIS_NONE) {
+		handover |= 2;
+		view_maximize(native, VIEW_AXIS_NONE, false);
+	}
 	frame->scene = scene;
 	native->wex_geometry_serial = configure_serial;
 	view_set_ssd_mode(native, LAB_SSD_MODE_NONE);
@@ -867,6 +879,9 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	wlr_scene_node_set_position(&native->scene_tree->node, client->x - geometry.x, client->y - geometry.y);
 	wlr_scene_node_set_enabled(&view->scene_tree->node, true);
 	apply_ring(scene);
+	if (handover) {
+		wex_foreign_request_state(native, handover, 1);
+	}
 	return scene;
 }
 

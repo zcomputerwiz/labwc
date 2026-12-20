@@ -247,10 +247,13 @@ handle_commit(struct wl_listener *listener, void *data)
 		 * configure event is sent with a zero size, which requests the
 		 * application to choose its own size.
 		 */
-		if (toplevel->requested.fullscreen) {
+		/* BINT-24: a native whose frame is already prepared hands these to the shell, as a later request does */
+		if (toplevel->requested.fullscreen &&
+				!wex_foreign_request_state(view, 1, 1)) {
 			set_fullscreen_from_request(view, &toplevel->requested);
 		}
-		if (toplevel->requested.maximized) {
+		if (toplevel->requested.maximized &&
+				!wex_foreign_request_state(view, 2, 1)) {
 			view_maximize(view, VIEW_AXIS_BOTH,
 				/*store_natural_geometry*/ true);
 		}
