@@ -175,6 +175,10 @@ wex_surface_voter_assert(struct wex_surface_voter *voter)
 	wl_list_for_each(output, &voter->scene->outputs, link) {
 		if (voter->source->active_outputs & (1ull << output->index)) {
 			wlr_surface_send_enter(voter->target, output->output);
+		} else {
+			/* a stale enter (the voter changed, or the old pieces were left behind at a move): a leave for an output
+			 * the surface is not on is a no-op in wlroots */
+			wlr_surface_send_leave(voter->target, output->output);
 		}
 	}
 	voter_sync(voter);
