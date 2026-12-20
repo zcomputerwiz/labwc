@@ -523,14 +523,14 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 		return;
 	}
 
-	if (!view->mapped && !view->output) {
-		view_set_output(view, output_nearest_to_cursor(view->server));
-	}
 	bool maximized = toplevel->requested.maximized;
 	if (wex_foreign_request_state(view, 2, maximized)) {
 		/* xdg-shell wants a configure in reply even when the shell changes nothing */
 		wlr_xdg_surface_schedule_configure(toplevel->base);
 		return;
+	}
+	if (!view->mapped && !view->output) {
+		view_set_output(view, output_nearest_to_cursor(view->server));
 	}
 	view_maximize(view, maximized ? VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
 		/*store_natural_geometry*/ true);
