@@ -487,6 +487,8 @@ wex_foreign_request_state(struct view *view, uint32_t states, uint32_t value)
 	wl_list_for_each(foreign, &manager->foreign_windows, link) {
 		if (foreign->view == view &&
 				wl_resource_get_version(foreign->resource) >= 20) {
+			wlr_log(WLR_DEBUG, "wex: state_request states %u value %u to a native observer (native fullscreen %d maximized %d)",
+				states, value, view->fullscreen, view->maximized);
 			wex_foreign_window_v1_send_state_request(foreign->resource, states, value);
 			sent = true;
 		}
