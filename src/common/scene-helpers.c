@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <wlr/types/wlr_output.h>
 #include "wex-scene.h"
+#include "protocols/wex-surface.h"
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
@@ -23,6 +24,8 @@ lab_wlr_surface_from_node(struct wlr_scene_node *node)
 		if (scene_surface) {
 			return scene_surface->surface;
 		}
+		/* a piece of a Wine frame's surface (a plain buffer, BINT-27) */
+		return wex_surface_piece_surface(buffer);
 	}
 	return NULL;
 }

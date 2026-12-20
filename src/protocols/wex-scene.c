@@ -830,7 +830,7 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 		return NULL;
 	}
 	for (unsigned i = 0; i < 4; ++i) {
-		struct wlr_scene_surface *piece = wlr_scene_surface_create(scene->ring_tree, view->surface);
+		struct wlr_scene_buffer *piece = wex_surface_piece_create(scene->ring_tree, view->surface);
 		if (!piece) {
 			wlr_scene_node_destroy(&scene->ring_tree->node);
 			wl_list_remove(&scene->root.destroy.link);
@@ -838,9 +838,9 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 			free(scene);
 			return NULL;
 		}
-		watch_buffer(&scene->ring[i], piece->buffer);
-		node_descriptor_create(&piece->buffer->node, LAB_NODE_DESC_VIEW, view);
-		piece->buffer->point_accepts_input = ring_accepts_input;
+		watch_buffer(&scene->ring[i], piece);
+		node_descriptor_create(&piece->node, LAB_NODE_DESC_VIEW, view);
+		piece->point_accepts_input = ring_accepts_input;
 	}
 	scene->restore_parent = native->scene_tree->node.parent;
 	scene->parent_destroy.notify = parent_destroyed;

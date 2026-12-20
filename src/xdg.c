@@ -14,6 +14,7 @@
 #include "view.h"
 #include "protocols/xx-zones.h"
 #include "protocols/wex-window.h"
+#include "protocols/wex-surface.h"
 #include "xx-zones-v1-protocol.h"
 #include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
@@ -132,11 +133,12 @@ update_scene_buffer_alpha(struct wlr_scene_buffer *buffer, int sx, int sy, void 
 	(void)sx; (void)sy; (void)data;
 	struct wlr_scene_surface *scene_surface =
 		wlr_scene_surface_try_from_buffer(buffer);
-	if (!scene_surface || !scene_surface->surface) {
+	struct wlr_surface *alpha_surface = scene_surface ? scene_surface->surface : wex_surface_piece_surface(buffer);
+	if (!alpha_surface) {
 		return;
 	}
 	const struct wlr_alpha_modifier_surface_v1_state *state =
-		wlr_alpha_modifier_v1_get_surface_state(scene_surface->surface);
+		wlr_alpha_modifier_v1_get_surface_state(alpha_surface);
 	if (state) {
 		wlr_scene_buffer_set_opacity(buffer, (float)state->multiplier);
 	} else {

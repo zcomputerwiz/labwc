@@ -3,6 +3,8 @@
  * Helpers shared by wex-window.c and wex-scene.c for the scene buffers of a client surface (COMPOSITOR_REVIEW K2).
  */
 #include <pixman.h>
+#include <stdlib.h>
+#include <wlr/util/addon.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/util/transform.h>
 #include "protocols/wex-surface.h"
@@ -26,6 +28,111 @@ wex_surface_find_buffer(struct wlr_scene_node *node, struct wlr_surface *surface
 		}
 	}
 	return NULL;
+}
+
+struct wex_surface_piece {
+	struct wlr_addon addon;
+	struct wlr_scene_buffer *buffer;
+	struct wlr_surface *surface;
+	struct wl_listener commit;
+	struct wl_listener surface_destroy;
+	struct wl_listener node_destroy;
+};
+
+static void
+piece_sync(struct wex_surface_piece *piece)
+{
+	struct wlr_surface *surface = piece->surface;
+	if (!surface || !surface->buffer) {
+		wlr_scene_buffer_set_buffer(piece->buffer, NULL);
+		return;
+	}
+	/* what a scene surface does on its surface's commit: the whole surface again (a crop left from the last buffer could
+	 * reach past a new, smaller texture, which wlroots asserts on); the caller crops it again after this */
+	struct wlr_fbox source;
+	wlr_surface_get_buffer_source_box(surface, &source);
+	wlr_scene_buffer_set_source_box(piece->buffer, &source);
+	wlr_scene_buffer_set_dest_size(piece->buffer, surface->current.width, surface->current.height);
+	wlr_scene_buffer_set_opaque_region(piece->buffer, &surface->opaque_region);
+	wlr_scene_buffer_set_transform(piece->buffer, surface->current.transform);
+	wlr_scene_buffer_set_buffer_with_damage(piece->buffer, &surface->buffer->base, &surface->buffer_damage);
+}
+
+static void
+piece_commit(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_piece *piece = wl_container_of(listener, piece, commit);
+	piece_sync(piece);
+}
+
+static void
+piece_surface_destroyed(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_piece *piece = wl_container_of(listener, piece, surface_destroy);
+	wl_list_remove(&piece->commit.link);
+	wl_list_remove(&piece->surface_destroy.link);
+	wl_list_init(&piece->commit.link);
+	wl_list_init(&piece->surface_destroy.link);
+	piece->surface = NULL;
+	wlr_scene_buffer_set_buffer(piece->buffer, NULL);
+}
+
+static void
+piece_addon_destroy(struct wlr_addon *addon)
+{
+	/* the node is going: the node's destroy signal (piece_node_destroyed) frees the piece after the addons are gone */
+	(void)addon;
+}
+
+static const struct wlr_addon_interface piece_addon_impl = {
+	.name = "wex_surface_piece",
+	.destroy = piece_addon_destroy,
+};
+
+static void
+piece_node_destroyed(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_piece *piece = wl_container_of(listener, piece, node_destroy);
+	wlr_addon_finish(&piece->addon);
+	wl_list_remove(&piece->commit.link);
+	wl_list_remove(&piece->surface_destroy.link);
+	wl_list_remove(&piece->node_destroy.link);
+	free(piece);
+}
+
+struct wlr_surface *
+wex_surface_piece_surface(struct wlr_scene_buffer *buffer)
+{
+	struct wlr_addon *addon = wlr_addon_find(&buffer->node.addons, &piece_addon_impl, &piece_addon_impl);
+	if (!addon) {
+		return NULL;
+	}
+	struct wex_surface_piece *piece = wl_container_of(addon, piece, addon);
+	return piece->surface;
+}
+
+struct wlr_scene_buffer *
+wex_surface_piece_create(struct wlr_scene_tree *parent, struct wlr_surface *surface)
+{
+	struct wex_surface_piece *piece = calloc(1, sizeof(*piece));
+	if (!piece) {
+		return NULL;
+	}
+	piece->buffer = wlr_scene_buffer_create(parent, NULL);
+	if (!piece->buffer) {
+		free(piece);
+		return NULL;
+	}
+	piece->surface = surface;
+	wlr_addon_init(&piece->addon, &piece->buffer->node.addons, &piece_addon_impl, &piece_addon_impl);
+	piece->commit.notify = piece_commit;
+	wl_signal_add(&surface->events.commit, &piece->commit);
+	piece->surface_destroy.notify = piece_surface_destroyed;
+	wl_signal_add(&surface->events.destroy, &piece->surface_destroy);
+	piece->node_destroy.notify = piece_node_destroyed;
+	wl_signal_add(&piece->buffer->node.events.destroy, &piece->node_destroy);
+	piece_sync(piece);
+	return piece->buffer;
 }
 
 void
