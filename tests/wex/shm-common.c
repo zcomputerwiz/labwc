@@ -496,8 +496,14 @@ handle_xdg_toplevel_configure(void *data, struct xdg_toplevel *xdg_toplevel,
 		int32_t width, int32_t height, struct wl_array *states)
 {
 	(void)xdg_toplevel;
-	(void)states;
 	struct wex_window_obj *win = data;
+	win->configured_fullscreen = false;
+	uint32_t *state;
+	wl_array_for_each(state, states) {
+		if (*state == XDG_TOPLEVEL_STATE_FULLSCREEN) {
+			win->configured_fullscreen = true;
+		}
+	}
 	if (width > 0 && height > 0) {
 		win->configured_width = width;
 		win->configured_height = height;

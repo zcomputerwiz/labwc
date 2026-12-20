@@ -27,6 +27,7 @@ struct item {
 	int max_width, max_height;
 	unsigned maximum_events;
 	unsigned mode, done, states, decoration_downgrades;
+	unsigned requests, request_states[16], request_values[16];   /* state_request (v20) */
 	bool closed, foreign_closed;
 };
 struct observer {
@@ -100,11 +101,23 @@ static void closed(void *data, struct wex_foreign_window_v1 *obj)
 {
 	((struct item *)data)->foreign_closed = true;
 }
+static void state_request(void *data, struct wex_foreign_window_v1 *obj, uint32_t states, uint32_t value)
+{
+	struct item *item = data;
+	if (item->requests < 16) {
+		item->request_states[item->requests] = states;
+		item->request_values[item->requests] = value;
+	}
+	item->requests++;
+}
+static void geometry_source(void *data, struct wex_foreign_window_v1 *obj, uint32_t serial, uint32_t scale) {}
 static const struct wex_foreign_window_v1_listener supplement = {
 	.token = token, .geometry = geometry, .decoration = decoration,
 	.size_hints = hints, .done = done, .closed = closed,
 	.controller_handle = controller,
 	.maximum_size = maximum_size,
+	.state_request = state_request,
+	.geometry_source = geometry_source,
 };
 static void title(void *data, struct zwlr_foreign_toplevel_handle_v1 *obj, const char *value)
 {
@@ -202,6 +215,7 @@ static void map(struct wex_window_obj *win, struct wex_context *ctx, const char 
 	map_parent(win,ctx,name,ssd,NULL);
 }
 static int association_test(void);
+static int state_request_test(void);
 static int publish_association(bool hosting);
 static int publish_external(const char *title);
 static int scene_test(void);
@@ -214,6 +228,7 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--publish-external")) return publish_external(argv[2]);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc == 2 && !strcmp(argv[1], "--association")) return association_test();
+	if (argc == 2 && !strcmp(argv[1], "--state-request")) return state_request_test();
 	if (argc == 2 && !strcmp(argv[1], "--publish-association")) return publish_association(false);
 	if (argc == 2 && !strcmp(argv[1], "--publish-hosting")) return publish_association(true);
 	if (argc == 2 && !strcmp(argv[1], "--scene")) return scene_test();
@@ -878,6 +893,75 @@ static int association_test(void)
 	return 0;
 }
 
+/* BINT-24: a native hosted by a frame (a prepared association) asking for window states changes none of its own: version 20
+ * observers are told (1 or 0, never a toggle), version 19 ones are not, and with no frame the request is the native's own */
+static void expect_request(struct item *item, unsigned index, uint32_t states, uint32_t value)
+{
+	assert(item->requests > index && item->request_states[index] == states && item->request_values[index] == value);
+}
+static int state_request_test(void)
+{
+	struct wex_context native;
+	struct wex_window_obj win, frame;
+	struct observer old = {.protocol_version = 19}, cur = {.protocol_version = 20};
+	struct observer bridge = {.protocol_version = 20};
+	struct frame_status status = {0};
+	assert(wex_context_init(&native, "wayland-0"));
+	map(&win, &native, "BINT-24 native", true);
+	observe(&old);
+	observe(&cur);
+	observe(&bridge);
+	struct item *o = find(&old, "BINT-24 native");
+	struct item *c = find(&cur, "BINT-24 native");
+	/* no frame: the native's own full screen, no state_request */
+	xdg_toplevel_set_fullscreen(win.xdg_toplevel, NULL);
+	assert(wl_display_roundtrip(native.display) >= 0);
+	pump(&cur);
+	assert(win.configured_fullscreen && !c->requests && !o->requests);
+	xdg_toplevel_unset_fullscreen(win.xdg_toplevel);
+	assert(wl_display_roundtrip(native.display) >= 0);
+	pump(&cur);
+	assert(!win.configured_fullscreen && !c->requests);
+	puts("PASS no frame: the native's own full screen, no state_request");
+	/* hosted (prepared): the frame decides, the native's view does not change */
+	prepare_frame(&bridge, &frame, &status);
+	request_association(&bridge, &frame, &status, c->token, c->controller, WEX_WINDOW_V1_ASSOCIATION_STATUS_PREPARED);
+	xdg_toplevel_set_fullscreen(win.xdg_toplevel, NULL);
+	assert(wl_display_roundtrip(native.display) >= 0);
+	pump(&cur);
+	pump(&old);
+	assert(c->requests == 1 && !o->requests);
+	expect_request(c, 0, WEX_FOREIGN_WINDOW_V1_STATE_FULLSCREEN, 1);
+	assert(!win.configured_fullscreen);
+	xdg_toplevel_set_maximized(win.xdg_toplevel);
+	xdg_toplevel_unset_maximized(win.xdg_toplevel);
+	xdg_toplevel_set_minimized(win.xdg_toplevel);
+	xdg_toplevel_unset_fullscreen(win.xdg_toplevel);
+	assert(wl_display_roundtrip(native.display) >= 0);
+	pump(&cur);
+	assert(c->requests == 5 && !o->requests);
+	expect_request(c, 1, WEX_FOREIGN_WINDOW_V1_STATE_MAXIMIZED, 1);
+	expect_request(c, 2, WEX_FOREIGN_WINDOW_V1_STATE_MAXIMIZED, 0);
+	expect_request(c, 3, WEX_FOREIGN_WINDOW_V1_STATE_MINIMIZED, 1);
+	expect_request(c, 4, WEX_FOREIGN_WINDOW_V1_STATE_FULLSCREEN, 0);
+	assert(!win.configured_fullscreen);
+	puts("PASS hosted native: state_request 1/0 to a v20 observer only, no view change");
+	/* the frame goes: the request is the native's own again */
+	wex_window_finish(&frame);
+	pump(&bridge);
+	xdg_toplevel_set_fullscreen(win.xdg_toplevel, NULL);
+	assert(wl_display_roundtrip(native.display) >= 0);
+	pump(&cur);
+	assert(c->requests == 5 && win.configured_fullscreen);
+	puts("PASS frame gone: the native's own full screen again");
+	wex_window_finish(&win);
+	wex_context_finish(&native);
+	wl_display_disconnect(old.ctx.display);
+	wl_display_disconnect(cur.ctx.display);
+	wl_display_disconnect(bridge.ctx.display);
+	puts("FOREIGN_STATE_REQUEST_PASSED");
+	return 0;
+}
 static void capture_scene(const char *name)
 {
 	char path[1024];

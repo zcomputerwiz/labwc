@@ -72,6 +72,7 @@ struct wex_window_obj {
 	uint32_t color;
 
 	bool configured;
+	bool configured_fullscreen;   /* the last xdg_toplevel configure had the fullscreen state */
 	unsigned output_count;
 	bool defer_configure;
 	uint32_t configure_serial;

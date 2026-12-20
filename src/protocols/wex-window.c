@@ -472,6 +472,28 @@ wex_foreign_window_update_min_version(struct view *view, int min_version)
 	}
 }
 
+/* BINT-24: a native hosted by a Wine frame asked for window states (xdg set_fullscreen and the like). The frame decides, so
+ * the shell is told and no view changes. False when nobody was told (no frame, or no observer of version 20): the request
+ * is then the native's own, as it was. */
+bool
+wex_foreign_request_state(struct view *view, uint32_t states, uint32_t value)
+{
+	struct wex_window_manager *manager = view->server->wex_window_manager;
+	if (!manager || !view->wex_foreign_frame) {
+		return false;
+	}
+	bool sent = false;
+	struct wex_foreign_window *foreign;
+	wl_list_for_each(foreign, &manager->foreign_windows, link) {
+		if (foreign->view == view &&
+				wl_resource_get_version(foreign->resource) >= 20) {
+			wex_foreign_window_v1_send_state_request(foreign->resource, states, value);
+			sent = true;
+		}
+	}
+	return sent;
+}
+
 void
 wex_foreign_window_update(struct view *view)
 {
@@ -556,6 +578,7 @@ handle_manager_get_foreign(struct wl_client *client,
 	uint32_t manager_version = wl_resource_get_version(resource);
 	foreign->resource = wl_resource_create(client,
 		&wex_foreign_window_v1_interface,
+		manager_version >= 20 ? 20 :
 		manager_version >= 18 ? 18 :
 		manager_version >= 9 ? 9 :
 		manager_version >= 4 ? 4 : 1, id);
@@ -3940,7 +3963,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 19, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 20, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

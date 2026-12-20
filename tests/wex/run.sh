@@ -69,6 +69,9 @@ run_check "XWayland maximum constraints and live WM_NORMAL_HINTS" \
 run_check "Native/frame association reservation and lifetime" \
     "$SCRIPT_DIR/foreign-client" --association
 
+run_check "Native state requests (v20 state_request, v19 observers unaffected)" \
+    "$SCRIPT_DIR/foreign-client" --state-request
+
 run_check "Native/frame scene, input routing and recovery" \
     env WEX_SCENE_TEST_DIR="$OUT_DIR" "$SCRIPT_DIR/foreign-client" --scene
 run_check "Frame ring visible" python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/scene-initial.png" 200 110 0xFFFF0000 1

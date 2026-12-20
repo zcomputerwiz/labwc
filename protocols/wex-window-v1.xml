@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="19">
+  <interface name="wex_window_manager_v1" version="20">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -664,7 +664,7 @@
       <arg name="scale" type="uint" summary="the scale the layout is for, in 120ths"/>
     </request>
   </interface>
-  <interface name="wex_foreign_window_v1" version="19">
+  <interface name="wex_foreign_window_v1" version="20">
     <description summary="supplemental native window observation">
       A compositor-generated token identifies a native view for its lifetime,
       across privileged connections. Tokens are never reused for another view.
@@ -737,6 +737,24 @@
       </description>
       <arg name="serial" type="uint"/>
       <arg name="scale" type="uint"/>
+    </event>
+    <enum name="state" bitfield="true">
+      <entry name="fullscreen" value="1"/>
+      <entry name="maximized" value="2"/>
+      <entry name="minimized" value="4"/>
+    </enum>
+    <event name="state_request" since="20">
+      <description summary="the native client asked for window states the compositor did not apply">
+        BINT-24. A native hosted by a Wine frame (a prepared association) asked, with xdg_toplevel.set_fullscreen,
+        unset_fullscreen, set_maximized, unset_maximized or set_minimized, for states of its own window. The compositor
+        changes none of them: the frame decides (the shell applies the request to the frame's host window, and the
+        native follows the frame's state). value is 1 for the states being set and 0 for unset; the compositor never
+        sends a toggle. minimized is only ever sent with value 1: xdg has no unset_minimized. Sent only to observers
+        whose resource version is at least 20 (created from a manager bound at version 20 or later); for older ones,
+        and for a native with no frame, the request is applied to the native's own view as before.
+      </description>
+      <arg name="states" type="uint" enum="state" summary="the states the request is about"/>
+      <arg name="value" type="uint" summary="1 set, 0 unset"/>
     </event>
   </interface>
 </protocol>

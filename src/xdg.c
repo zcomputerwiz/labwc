@@ -501,7 +501,12 @@ static void
 handle_request_minimize(struct wl_listener *listener, void *data)
 {
 	struct view *view = wl_container_of(listener, view, request_minimize);
-	view_minimize(view, xdg_toplevel_from_view(view)->requested.minimized);
+	bool minimized = xdg_toplevel_from_view(view)->requested.minimized;
+	/* BINT-24: a hosted native's request goes to the shell (xdg has no unset_minimized: only the set is forwarded) */
+	if (minimized && wex_foreign_request_state(view, 4, 1)) {
+		return;
+	}
+	view_minimize(view, minimized);
 }
 
 static void
@@ -522,6 +527,9 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 		view_set_output(view, output_nearest_to_cursor(view->server));
 	}
 	bool maximized = toplevel->requested.maximized;
+	if (wex_foreign_request_state(view, 2, maximized)) {
+		return;
+	}
 	view_maximize(view, maximized ? VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
 		/*store_natural_geometry*/ true);
 }
@@ -540,6 +548,9 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
 		return;
 	}
 
+	if (wex_foreign_request_state(view, 1, toplevel->requested.fullscreen)) {
+		return;
+	}
 	if (!view->mapped && !view->output) {
 		view_set_output(view, output_nearest_to_cursor(view->server));
 	}
