@@ -528,6 +528,8 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 	}
 	bool maximized = toplevel->requested.maximized;
 	if (wex_foreign_request_state(view, 2, maximized)) {
+		/* xdg-shell wants a configure in reply even when the shell changes nothing */
+		wlr_xdg_surface_schedule_configure(toplevel->base);
 		return;
 	}
 	view_maximize(view, maximized ? VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
@@ -549,6 +551,8 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
 	}
 
 	if (wex_foreign_request_state(view, 1, toplevel->requested.fullscreen)) {
+		/* xdg-shell wants a configure in reply even when the shell changes nothing */
+		wlr_xdg_surface_schedule_configure(toplevel->base);
 		return;
 	}
 	if (!view->mapped && !view->output) {
