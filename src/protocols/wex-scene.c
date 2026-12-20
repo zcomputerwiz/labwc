@@ -861,13 +861,16 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	/* BINT-24: a native that was full screen or maximized on its own before it was hosted (foot --fullscreen: its request
 	 * came before any frame) hands the state over: the frame decides from here, and the shell is told as for a request
 	 * made after the adoption. */
-	uint32_t handover = 0;
-	if (native->fullscreen) {
-		handover |= 1;
+	uint32_t handover = (native->fullscreen ? 1 : 0) | (native->maximized != VIEW_AXIS_NONE ? 2 : 0);
+	/* with no v20 observer (a shell that is restarting, a v19 one) nobody could be told: the native keeps its own state
+	 * rather than losing it silently */
+	if (handover && !wex_foreign_can_request_state(native)) {
+		handover = 0;
+	}
+	if (handover & 1) {
 		view_set_fullscreen(native, false);
 	}
-	if (native->maximized != VIEW_AXIS_NONE) {
-		handover |= 2;
+	if (handover & 2) {
 		view_maximize(native, VIEW_AXIS_NONE, false);
 	}
 	frame->scene = scene;

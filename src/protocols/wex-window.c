@@ -476,6 +476,23 @@ wex_foreign_window_update_min_version(struct view *view, int min_version)
  * the shell is told and no view changes. False when nobody was told (no frame, or no observer of version 20): the request
  * is then the native's own, as it was. */
 bool
+wex_foreign_can_request_state(struct view *view)
+{
+	struct wex_window_manager *manager = view->server->wex_window_manager;
+	if (!manager || !view->wex_foreign_frame) {
+		return false;
+	}
+	struct wex_foreign_window *foreign;
+	wl_list_for_each(foreign, &manager->foreign_windows, link) {
+		if (foreign->view == view &&
+				wl_resource_get_version(foreign->resource) >= 20) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool
 wex_foreign_request_state(struct view *view, uint32_t states, uint32_t value)
 {
 	struct wex_window_manager *manager = view->server->wex_window_manager;
