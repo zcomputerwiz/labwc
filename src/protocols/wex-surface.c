@@ -5,6 +5,7 @@
 #include <pixman.h>
 #include <stdlib.h>
 #include <wlr/util/addon.h>
+#include <wlr/util/box.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/util/transform.h>
 #include "protocols/wex-surface.h"
@@ -34,6 +35,8 @@ struct wex_surface_piece {
 	struct wlr_addon addon;
 	struct wlr_scene_buffer *buffer;
 	struct wlr_surface *surface;
+	struct wlr_box crop;
+	bool has_crop;
 	struct wl_listener commit;
 	struct wl_listener surface_destroy;
 	struct wl_listener node_destroy;
@@ -48,7 +51,11 @@ piece_sync(struct wex_surface_piece *piece)
 		return;
 	}
 	/* what a scene surface does on its surface's commit: the whole surface again (a crop left from the last buffer could
-	 * reach past a new, smaller texture, which wlroots asserts on); the caller crops it again after this */
+	 * reach past a new, smaller texture, which wlroots asserts on), then this piece's own crop clipped to the new size.
+	 * Notes on the buffer itself: a plain lock on the client buffer is not the scene surface's own, which wlroots discounts,
+	 * so wlroots may not reuse the texture of an shm buffer in place with its damage (a full upload per commit; Wine
+	 * frames are small). A piece also does not wait for a drm-syncobj acquire point as a scene surface does; Wine's frames
+	 * are shm, which has none. */
 	struct wlr_fbox source;
 	wlr_surface_get_buffer_source_box(surface, &source);
 	wlr_scene_buffer_set_source_box(piece->buffer, &source);
@@ -56,6 +63,15 @@ piece_sync(struct wex_surface_piece *piece)
 	wlr_scene_buffer_set_opaque_region(piece->buffer, &surface->opaque_region);
 	wlr_scene_buffer_set_transform(piece->buffer, surface->current.transform);
 	wlr_scene_buffer_set_buffer_with_damage(piece->buffer, &surface->buffer->base, &surface->buffer_damage);
+	if (piece->has_crop) {
+		struct wlr_box surface_box = {0, 0, surface->current.width, surface->current.height};
+		struct wlr_box clipped = {0};
+		if (piece->crop.width <= 0 || piece->crop.height <= 0 ||
+				!wlr_box_intersection(&clipped, &piece->crop, &surface_box)) {
+			clipped = (struct wlr_box){0};
+		}
+		wex_surface_crop_buffer(piece->buffer, surface, clipped);
+	}
 }
 
 static void
@@ -80,7 +96,8 @@ piece_surface_destroyed(struct wl_listener *listener, void *data)
 static void
 piece_addon_destroy(struct wlr_addon *addon)
 {
-	/* the node is going: the node's destroy signal (piece_node_destroyed) frees the piece after the addons are gone */
+	/* nothing to do: the node's destroy signal fires first (piece_node_destroyed finishes the addon itself and frees the
+	 * piece) and wlr_addon_set_finish, which calls this for an addon still on the node, comes after it */
 	(void)addon;
 }
 
@@ -98,6 +115,28 @@ piece_node_destroyed(struct wl_listener *listener, void *data)
 	wl_list_remove(&piece->surface_destroy.link);
 	wl_list_remove(&piece->node_destroy.link);
 	free(piece);
+}
+
+struct wlr_surface *
+wex_surface_from_buffer(struct wlr_scene_buffer *buffer)
+{
+	struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buffer);
+	return scene_surface ? scene_surface->surface : wex_surface_piece_surface(buffer);
+}
+
+void
+wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box)
+{
+	struct wlr_addon *addon = wlr_addon_find(&buffer->node.addons, &piece_addon_impl, &piece_addon_impl);
+	if (!addon) {
+		return;
+	}
+	struct wex_surface_piece *piece = wl_container_of(addon, piece, addon);
+	piece->crop = box;
+	piece->has_crop = true;
+	if (piece->surface) {
+		piece_sync(piece);
+	}
 }
 
 struct wlr_surface *

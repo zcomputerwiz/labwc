@@ -1077,8 +1077,7 @@ apply_surface_effects_for_surface_in_tree(struct wlr_scene_node *node,
 	}
 	if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
-		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
-		if (scene_surface && scene_surface->surface == fx->surface) {
+		if (wex_surface_from_buffer(buf) == fx->surface) {
 			surface_effects_add_buffer(fx, buf, false);
 		}
 		return;
@@ -1099,9 +1098,9 @@ apply_all_surface_effects_in_tree(struct wlr_scene_node *node)
 	}
 	if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
-		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
-		if (scene_surface && scene_surface->surface) {
-			struct wex_surface_effects *fx = find_surface_effects(scene_surface->surface);
+		struct wlr_surface *buf_surface = wex_surface_from_buffer(buf);
+		if (buf_surface) {
+			struct wex_surface_effects *fx = find_surface_effects(buf_surface);
 			if (fx) {
 				surface_effects_add_buffer(fx, buf, false);
 			}
@@ -1848,10 +1847,7 @@ wex_window_point_accepts_input(struct wlr_scene_buffer *buffer, double *sx, doub
 	struct view *view = desc ? desc->data : NULL;
 	struct wlr_surface *surface = view ? view->surface : NULL;
 	if (!surface) {
-		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buffer);
-		if (scene_surface) {
-			surface = scene_surface->surface;
-		}
+		surface = wex_surface_from_buffer(buffer);
 	}
 	if (!surface) {
 		return false;
@@ -1908,9 +1904,9 @@ apply_scenefx_corner_radius_tree(struct wlr_scene_node *node, int radius, int wi
 	if (!node) return;
 	if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
-		struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buf);
-		if (scene_surface && scene_surface->surface) {
-			struct wex_surface_effects *fx = find_surface_effects(scene_surface->surface);
+		struct wlr_surface *buf_surface = wex_surface_from_buffer(buf);
+		if (buf_surface) {
+			struct wex_surface_effects *fx = find_surface_effects(buf_surface);
 			if (fx && fx->current.corner_radius_set) {
 				return;
 			}

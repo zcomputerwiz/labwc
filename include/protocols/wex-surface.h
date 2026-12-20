@@ -29,8 +29,19 @@ void wex_surface_crop_buffer(struct wlr_scene_buffer *buffer, struct wlr_surface
  */
 struct wlr_scene_buffer *wex_surface_piece_create(struct wlr_scene_tree *parent, struct wlr_surface *surface);
 
-/* The surface a piece made by wex_surface_piece_create() shows (what wlr_scene_surface_try_from_buffer() gives for a scene
- * surface: the pointer, touch and alpha code finds a surface through it), or NULL for any other buffer. */
+/* The surface a piece made by wex_surface_piece_create() shows, or NULL for any other buffer. */
 struct wlr_surface *wex_surface_piece_surface(struct wlr_scene_buffer *buffer);
+
+/* The surface BUFFER shows: a scene surface's, or a piece's (what the pointer, touch, alpha and surface-effects code finds a
+ * surface through, where it used to call wlr_scene_surface_try_from_buffer()). NULL for any other buffer. */
+struct wlr_surface *wex_surface_from_buffer(struct wlr_scene_buffer *buffer);
+
+/*
+ * The part BOX (surface-local, logical pixels) of the surface that a piece shows. The piece keeps it: every commit of the
+ * surface applies it again, clipped to the surface's new size (a box with no area disables the node), so it never depends on
+ * when the caller's own commit handler runs, and a commit nobody cropped after (a path that returns early) leaves no
+ * stale crop. Without one a piece shows the whole surface.
+ */
+void wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box);
 
 #endif /* WEX_SURFACE_H */

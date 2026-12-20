@@ -5,6 +5,7 @@
 #include <math.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/transform.h>
 #include <wlr/util/log.h>
@@ -64,6 +65,9 @@ struct wex_scene {
 	struct buffer_watch root, native_root, ring[4];
 	struct wlr_box pieces[4];
 	struct wl_listener commit, native_frame_done;
+	/* the native's root is the frame's one voter on outputs and scale while the group is hosted (the frame's own root is
+	 * disabled and its pieces are plain buffers): BINT-27 review M1 */
+	struct wl_listener native_output_enter, native_output_leave, native_outputs_update;
 	struct wl_listener focus_change;
 	struct wl_listener native_commit;
 	enum ssd_mode restore_decor;
@@ -294,7 +298,8 @@ crop_piece(struct wex_scene *scene, unsigned i, struct wlr_box box)
 	if (!buffer) {
 		return;
 	}
-	wex_surface_crop_buffer(buffer, surface, box);
+	(void)surface;
+	wex_surface_piece_set_crop(buffer, box);
 }
 
 static void
@@ -424,6 +429,47 @@ frame_committed(struct wl_listener *listener, void *data)
 		wlr_output_schedule_frame(scene->frame->view->output->wlr_output);
 	}
 }
+/* The frame surface follows the native root's outputs and scale, as the native's own surface does through wlroots */
+static void
+native_voter_sync(struct wex_scene *scene)
+{
+	struct wlr_scene_buffer *root = scene->native_root.buffer;
+	struct wlr_surface *surface = scene->frame->view->surface;
+	if (!root || !surface || !root->primary_output) {
+		return;
+	}
+	double scale = root->primary_output->output->scale;
+	wlr_fractional_scale_v1_notify_scale(surface, scale);
+	wlr_surface_set_preferred_buffer_scale(surface, ceil(scale));
+}
+
+static void
+native_output_entered(struct wl_listener *listener, void *data)
+{
+	struct wex_scene *scene = wl_container_of(listener, scene, native_output_enter);
+	struct wlr_scene_output *output = data;
+	if (scene->frame->view->surface) {
+		wlr_surface_send_enter(scene->frame->view->surface, output->output);
+	}
+}
+
+static void
+native_output_left(struct wl_listener *listener, void *data)
+{
+	struct wex_scene *scene = wl_container_of(listener, scene, native_output_leave);
+	struct wlr_scene_output *output = data;
+	if (scene->frame->view->surface) {
+		wlr_surface_send_leave(scene->frame->view->surface, output->output);
+	}
+}
+
+static void
+native_outputs_updated(struct wl_listener *listener, void *data)
+{
+	struct wex_scene *scene = wl_container_of(listener, scene, native_outputs_update);
+	native_voter_sync(scene);
+}
+
 static void
 native_frame_done(struct wl_listener *listener, void *data)
 {
@@ -850,6 +896,12 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	scene->native_frame_done.notify = native_frame_done;
 	wl_signal_add(&native_root->events.frame_done, &scene->native_frame_done);
 	scene->native_root.extra = &scene->native_frame_done;
+	scene->native_output_enter.notify = native_output_entered;
+	wl_signal_add(&native_root->events.output_enter, &scene->native_output_enter);
+	scene->native_output_leave.notify = native_output_left;
+	wl_signal_add(&native_root->events.output_leave, &scene->native_output_leave);
+	scene->native_outputs_update.notify = native_outputs_updated;
+	wl_signal_add(&native_root->events.outputs_update, &scene->native_outputs_update);
 	scene->focus_change.notify = focus_changed;
 	wl_signal_add(&native->server->seat.seat->keyboard_state.events.focus_change, &scene->focus_change);
 	scene->native_commit.notify = native_committed;
@@ -919,6 +971,12 @@ wex_scene_destroy(struct wex_scene *scene)
 	if (scene->restore_parent) wl_list_remove(&scene->parent_destroy.link);
 	wl_list_remove(&scene->commit.link);
 	if (scene->native_frame_done.notify) wl_list_remove(&scene->native_frame_done.link);
+	if (scene->native_output_enter.notify) {
+		wl_list_remove(&scene->native_output_enter.link);
+		wl_list_remove(&scene->native_output_leave.link);
+		wl_list_remove(&scene->native_outputs_update.link);
+		scene->native_output_enter.notify = NULL;
+	}
 	if (scene->root.buffer) {
 		wl_list_remove(&scene->root.destroy.link);
 		wlr_scene_node_set_enabled(&scene->root.buffer->node, true);

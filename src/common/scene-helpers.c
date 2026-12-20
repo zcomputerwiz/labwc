@@ -16,16 +16,10 @@ struct wlr_surface *
 lab_wlr_surface_from_node(struct wlr_scene_node *node)
 {
 	struct wlr_scene_buffer *buffer;
-	struct wlr_scene_surface *scene_surface;
 
 	if (node && node->type == WLR_SCENE_NODE_BUFFER) {
 		buffer = wlr_scene_buffer_from_node(node);
-		scene_surface = wlr_scene_surface_try_from_buffer(buffer);
-		if (scene_surface) {
-			return scene_surface->surface;
-		}
-		/* a piece of a Wine frame's surface (a plain buffer, BINT-27) */
-		return wex_surface_piece_surface(buffer);
+		return wex_surface_from_buffer(buffer);
 	}
 	return NULL;
 }

@@ -131,9 +131,7 @@ static void
 update_scene_buffer_alpha(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
 {
 	(void)sx; (void)sy; (void)data;
-	struct wlr_scene_surface *scene_surface =
-		wlr_scene_surface_try_from_buffer(buffer);
-	struct wlr_surface *alpha_surface = scene_surface ? scene_surface->surface : wex_surface_piece_surface(buffer);
+	struct wlr_surface *alpha_surface = wex_surface_from_buffer(buffer);
 	if (!alpha_surface) {
 		return;
 	}
