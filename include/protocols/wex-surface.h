@@ -5,6 +5,7 @@
 /* SceneFX's scene structures differ from wlroots' own: take the scene header the build uses, like every other file */
 #include "wex-scene.h"
 #include <wlr/util/box.h>
+#include <wayland-server-core.h>
 
 struct wlr_surface;
 
@@ -43,5 +44,34 @@ struct wlr_surface *wex_surface_from_buffer(struct wlr_scene_buffer *buffer);
  * stale crop. Without one a piece shows the whole surface.
  */
 void wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box);
+
+/*
+ * A voter makes one scene buffer SOURCE speak for a surface TARGET on outputs and scale, as a scene surface does for its own
+ * surface (wlroots tells a scene surface the outputs it is on and, from the output it overlaps most, its preferred scale).
+ * For a surface whose own scene surface is disabled (a hosted frame's, a window with corner pieces): wlroots treats a disabled
+ * node as on no output and a scene surface only ever sends the scale of an output it overlaps, so nothing would speak for the
+ * surface after a move to another output, except by the accident of the node being enabled for a moment (BINT-27).
+ * The voter forwards SOURCE's output_enter and output_leave as wl_surface.enter and leave, and on outputs_update the preferred
+ * scale (fractional, and the integer one: its ceiling) of SOURCE's primary output. SOURCE is a plain buffer that is on the
+ * outputs the surface is (the native's root of a hosted frame, the largest corner piece of a window), never a second scene
+ * surface of TARGET. It lets go of both ends when either is destroyed.
+ */
+struct wex_surface_voter {
+	struct wlr_scene *scene;
+	struct wlr_scene_buffer *source;
+	struct wlr_surface *target;
+	struct wl_listener output_enter, output_leave, outputs_update, source_destroy, target_destroy;
+};
+
+/* Attach VOTER to SOURCE and TARGET (letting go of what it had), then assert. SCENE is the scene SOURCE is in. */
+void wex_surface_voter_attach(struct wex_surface_voter *voter, struct wlr_scene *scene,
+	struct wlr_scene_buffer *source, struct wlr_surface *target);
+
+/* TARGET is on the outputs SOURCE is on and has the scale of its primary output now: for the moment the surface's own
+ * scene surface stops voting (it was disabled: wlroots sent it leave for its outputs) and nothing else says so. */
+void wex_surface_voter_assert(struct wex_surface_voter *voter);
+
+/* Let go of both ends (nothing when not attached). */
+void wex_surface_voter_detach(struct wex_surface_voter *voter);
 
 #endif /* WEX_SURFACE_H */

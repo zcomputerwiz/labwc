@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <wayland-server-core.h>
 #include "wex-window-v1-protocol.h"
+#include "protocols/wex-surface.h"
 
 struct server;
 struct view;
@@ -94,6 +95,7 @@ struct wex_window {
 	struct wl_listener surface_commit;
 	struct wex_corner_piece *corner_pieces;
 	size_t num_corner_pieces;
+	struct wex_surface_voter corner_voter;   /* the largest corner piece speaks for the surface (BINT-27) */
 
 	/* DWM effects (v13) */
 	uint32_t effects_backdrop;

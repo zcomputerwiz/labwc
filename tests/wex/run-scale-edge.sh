@@ -31,7 +31,7 @@ cat << 'XML' > "$XDG_RUNTIME_DIR/cfg/rc.xml"
   <placement><policy>center</policy></placement>
 </labwc_config>
 XML
-"$BUILD_DIR/labwc" -C "$XDG_RUNTIME_DIR/cfg" > "$OUT_DIR/compositor.log" 2>&1 &
+"$BUILD_DIR/labwc" -d -C "$XDG_RUNTIME_DIR/cfg" > "$OUT_DIR/compositor.log" 2>&1 &
 comp=$!
 trap 'kill "$comp" 2>/dev/null || true; wait "$comp" 2>/dev/null || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
 for i in {1..50}; do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && [ -S "$XDG_RUNTIME_DIR/wex-shell-0" ] && break; sleep 0.1; done
@@ -44,5 +44,16 @@ WAYLAND_DISPLAY=wex-shell-0 wlr-randr | grep -i 'position\|scale\|^[A-Z]' | tee 
 rc=0
 "$SCRIPT_DIR/scale-edge-client" --socket wex-shell-0 > "$OUT_DIR/client.log" 2>&1 || rc=1
 cat "$OUT_DIR/client.log"
+# the test is on the corner-piece path: the compositor made the pieces (and a voter) for the window
+if grep -q "wex-window: [0-9]* corner pieces, the voter is piece" "$OUT_DIR/compositor.log"; then
+    echo " [PASS] the window had corner pieces and a voter"
+else
+    echo " [FAIL] no corner pieces were made: the test did not cover the piece path"; rc=1
+fi
+# and the voter spoke for the surface at both scales (the window's own scene surface is disabled: it is not what moved the scale)
+for s in 1.00 1.50; do
+    if grep -q "wex-surface: voter scale $s" "$OUT_DIR/compositor.log"; then echo " [PASS] the voter sent the surface scale $s"
+    else echo " [FAIL] the voter never sent scale $s"; rc=1; fi
+done
 [ $rc = 0 ] && echo " Scale edge checks: ALL TESTS PASSED SUCCESSFULLY" || echo " Scale edge checks: FAILED"
 exit $rc

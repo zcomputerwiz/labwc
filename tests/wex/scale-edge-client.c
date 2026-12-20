@@ -208,6 +208,7 @@ main(int argc, char **argv)
 	printf("[scale-edge] STEP edge: events %u last %u\n", g_events, g_last);
 	expect(g_events <= 2, "at the edge: at most 2 scale events (no alternation)");
 	expect(g_last == 120 || g_last == 180, "at the edge: a scale of one of the outputs");
+	expect(win.output_count >= 1, "at the edge: the surface is on an output (wl_surface.enter, no leave without one)");
 
 	g_events = 0;
 	xx_zone_v1_add_item(zone2, win.zone_item);
@@ -218,6 +219,7 @@ main(int argc, char **argv)
 	expect(g_failed_moves == 0, "the zone moves were accepted");
 	expect(g_last == 180, "on the 150% output: its scale (180)");
 	expect(g_events <= 2, "on the 150% output: at most 2 scale events");
+	expect(win.output_count >= 1, "on the 150% output: the surface is on an output");
 
 	g_events = 0;
 	xx_zone_v1_add_item(zone, win.zone_item);
@@ -227,6 +229,16 @@ main(int argc, char **argv)
 	printf("[scale-edge] STEP first: events %u last %u\n", g_events, g_last);
 	expect(g_last == 120, "back on the 100% output: its scale (120)");
 	expect(g_events <= 2, "back on the 100% output: at most 2 scale events");
+	expect(win.output_count >= 1, "back on the 100% output: the surface is on an output");
+
+	/* a move inside the zone that changes no output: no scale event, still on its output */
+	g_events = 0;
+	xx_zone_item_v1_set_position(win.zone_item, 300, 150);
+	wl_surface_commit(win.surface);
+	dispatch_for(ctx.display, STEP_MS);
+	printf("[scale-edge] STEP within: events %u last %u\n", g_events, g_last);
+	expect(g_events == 0 && g_last == 120, "moved within the 100% output: no scale event, still 120");
+	expect(win.output_count >= 1, "moved within the 100% output: the surface is on an output");
 
 	wp_fractional_scale_v1_destroy(fs);
 	wex_window_finish(&win);

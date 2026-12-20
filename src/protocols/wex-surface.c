@@ -2,8 +2,12 @@
 /*
  * Helpers shared by wex-window.c and wex-scene.c for the scene buffers of a client surface (COMPOSITOR_REVIEW K2).
  */
+#include <math.h>
 #include <pixman.h>
 #include <stdlib.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
+#include <wlr/types/wlr_output.h>
+#include <wlr/util/log.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/box.h>
 #include <wlr/types/wlr_compositor.h>
@@ -99,7 +103,10 @@ piece_surface_destroyed(struct wl_listener *listener, void *data)
 	wl_list_init(&piece->commit.link);
 	wl_list_init(&piece->surface_destroy.link);
 	piece->surface = NULL;
-	wlr_scene_buffer_set_buffer(piece->buffer, NULL);
+	/* As a scene surface did: the node goes with its surface (whoever keeps the piece hears its node's destroy signal;
+	 * piece_node_destroyed frees the piece). Nothing may keep a piece of a surface that is gone: a mirror that outlived it
+	 * held a dangling surface pointer and matched a new surface at the same address. */
+	wlr_scene_node_destroy(&piece->buffer->node);
 }
 
 static void
@@ -124,6 +131,114 @@ piece_node_destroyed(struct wl_listener *listener, void *data)
 	wl_list_remove(&piece->surface_destroy.link);
 	wl_list_remove(&piece->node_destroy.link);
 	free(piece);
+}
+
+static void
+voter_forget(struct wex_surface_voter *voter)
+{
+	wl_list_remove(&voter->output_enter.link);
+	wl_list_remove(&voter->output_leave.link);
+	wl_list_remove(&voter->outputs_update.link);
+	wl_list_remove(&voter->source_destroy.link);
+	wl_list_remove(&voter->target_destroy.link);
+	voter->source = NULL;
+	voter->target = NULL;
+}
+
+void
+wex_surface_voter_detach(struct wex_surface_voter *voter)
+{
+	if (voter->source) {
+		voter_forget(voter);
+	}
+}
+
+static void
+voter_sync(struct wex_surface_voter *voter)
+{
+	if (!voter->source || !voter->source->primary_output) {
+		return;
+	}
+	double scale = voter->source->primary_output->output->scale;
+	wlr_log(WLR_DEBUG, "wex-surface: voter scale %.2f", scale);
+	wlr_fractional_scale_v1_notify_scale(voter->target, scale);
+	wlr_surface_set_preferred_buffer_scale(voter->target, ceil(scale));
+}
+
+void
+wex_surface_voter_assert(struct wex_surface_voter *voter)
+{
+	if (!voter->source) {
+		return;
+	}
+	struct wlr_scene_output *output;
+	wl_list_for_each(output, &voter->scene->outputs, link) {
+		if (voter->source->active_outputs & (1ull << output->index)) {
+			wlr_surface_send_enter(voter->target, output->output);
+		}
+	}
+	voter_sync(voter);
+}
+
+static void
+voter_output_entered(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_voter *voter = wl_container_of(listener, voter, output_enter);
+	struct wlr_scene_output *output = data;
+	wlr_surface_send_enter(voter->target, output->output);
+}
+
+static void
+voter_output_left(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_voter *voter = wl_container_of(listener, voter, output_leave);
+	struct wlr_scene_output *output = data;
+	wlr_surface_send_leave(voter->target, output->output);
+}
+
+static void
+voter_outputs_updated(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_voter *voter = wl_container_of(listener, voter, outputs_update);
+	voter_sync(voter);
+}
+
+static void
+voter_source_destroyed(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_voter *voter = wl_container_of(listener, voter, source_destroy);
+	voter_forget(voter);
+}
+
+static void
+voter_target_destroyed(struct wl_listener *listener, void *data)
+{
+	struct wex_surface_voter *voter = wl_container_of(listener, voter, target_destroy);
+	voter_forget(voter);
+}
+
+void
+wex_surface_voter_attach(struct wex_surface_voter *voter, struct wlr_scene *scene,
+	struct wlr_scene_buffer *source, struct wlr_surface *target)
+{
+	if (voter->source == source && voter->target == target) {
+		return;
+	}
+	wex_surface_voter_detach(voter);
+	voter->scene = scene;
+	voter->source = source;
+	voter->target = target;
+	voter->output_enter.notify = voter_output_entered;
+	wl_signal_add(&source->events.output_enter, &voter->output_enter);
+	voter->output_leave.notify = voter_output_left;
+	wl_signal_add(&source->events.output_leave, &voter->output_leave);
+	voter->outputs_update.notify = voter_outputs_updated;
+	wl_signal_add(&source->events.outputs_update, &voter->outputs_update);
+	voter->source_destroy.notify = voter_source_destroyed;
+	wl_signal_add(&source->node.events.destroy, &voter->source_destroy);
+	voter->target_destroy.notify = voter_target_destroyed;
+	wl_signal_add(&target->events.destroy, &voter->target_destroy);
+	wex_surface_voter_assert(voter);
 }
 
 struct wlr_surface *

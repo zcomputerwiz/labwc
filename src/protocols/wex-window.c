@@ -1954,6 +1954,7 @@ scene_tree_destroy_and_null(struct wlr_scene_tree **tree)
 static void
 drop_corner_pieces(struct wex_window *win)
 {
+	wex_surface_voter_detach(&win->corner_voter);
 	if (win->corner_pieces) {
 		for (size_t i = 0; i < win->num_corner_pieces; ++i) {
 			if (win->corner_pieces[i].buffer) {
@@ -2321,6 +2322,7 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 				scene_node_set_enabled(&root->node, true);
 			}
 		} else if (root) {
+			bool root_was_enabled = root->node.enabled;
 			scene_node_set_enabled(&root->node, false);
 			count = compute_corner_slices(width, height, win->corner_radius, slices);
 
@@ -2356,10 +2358,25 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 			}
 
 			if (win->corner_pieces) {
+				size_t best = 0;
 				for (size_t i = 0; i < count; i++) {
 					win->corner_pieces[i].box = slices[i];
 					if (win->corner_pieces[i].buffer) {
 						wex_surface_piece_set_crop(win->corner_pieces[i].buffer, slices[i]);
+					}
+					if ((int64_t)slices[i].width * slices[i].height > (int64_t)slices[best].width * slices[best].height) {
+						best = i;
+					}
+				}
+				wlr_log(WLR_DEBUG, "wex-window: %zu corner pieces, the voter is piece %zu", count, best);
+				/* The window's own scene surface is disabled while it has corner pieces, and wlroots takes a disabled
+				 * node for one on no output: the piece that covers most of the window speaks for the surface on
+				 * outputs and scale, and says so again when the root has just been disabled (BINT-27) */
+				if (win->corner_pieces[best].buffer) {
+					wex_surface_voter_attach(&win->corner_voter, win->view->server->scene,
+						win->corner_pieces[best].buffer, surface);
+					if (root_was_enabled) {
+						wex_surface_voter_assert(&win->corner_voter);
 					}
 				}
 			}
