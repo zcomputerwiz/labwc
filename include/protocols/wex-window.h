@@ -200,6 +200,7 @@ struct view *wex_scene_group_root(struct view *view);
 struct view *wex_scene_native(struct wex_scene *scene);
 bool wex_foreign_request_state(struct view *native, uint32_t states, uint32_t value);
 bool wex_foreign_can_request_state(struct view *native);
+bool wex_foreign_observer_can_request_state(struct server *server);   /* a bound observer at v20 or later (BINT-34) */
 bool wex_scene_matches(struct wex_scene *scene, const struct wlr_box *client);
 bool wex_scene_is_resizing(struct wex_scene *scene);
 void wex_scene_before_apply_geometry(struct view *view,
