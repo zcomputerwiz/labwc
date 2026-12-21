@@ -5,5 +5,6 @@
 struct server;
 
 void debug_dump_scene(struct server *server);
+void debug_dump_scene_full(struct server *server);   /* enabled, boxes, opaque regions: stderr, on SIGUSR1 */
 
 #endif /* LABWC_DEBUG_H */

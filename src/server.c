@@ -78,6 +78,7 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 #include "common/macros.h"
 #include "common/scaled-scene-buffer.h"
 #include "config/rcxml.h"
+#include "debug.h"
 #include "config/session.h"
 #include "decorations.h"
 #include "desktop-entry.h"
@@ -106,6 +107,7 @@ static struct wl_event_source *sighup_source;
 static struct wl_event_source *sigint_source;
 static struct wl_event_source *sigterm_source;
 static struct wl_event_source *sigchld_source;
+static struct wl_event_source *sigusr1_source;
 
 static void
 reload_config_and_theme(struct server *server)
@@ -152,6 +154,13 @@ handle_sigterm(int signal, void *data)
 	struct wl_display *display = data;
 
 	wl_display_terminate(display);
+	return 0;
+}
+
+static int
+handle_sigusr1(int signal, void *data)
+{
+	debug_dump_scene_full(data);
 	return 0;
 }
 
@@ -598,6 +607,8 @@ server_init(struct server *server)
 		event_loop, SIGTERM, handle_sigterm, server->wl_display);
 	sigchld_source = wl_event_loop_add_signal(
 		event_loop, SIGCHLD, handle_sigchld, server);
+	sigusr1_source = wl_event_loop_add_signal(
+		event_loop, SIGUSR1, handle_sigusr1, server);
 	server->wl_event_loop = event_loop;
 
 	/*

@@ -257,6 +257,47 @@ dump_tree(struct server *server, struct wlr_scene_node *node,
 	}
 }
 
+/* The scene as the renderer sees it: type, enabled, absolute box, and for a buffer its size, opaque extents and whether it
+ * has a texture. For direct-scanout work (the output's render list has one entry only when everything else is culled or
+ * disabled): enabled nodes with a size that cover or overlap the output are the suspects. Sent by SIGUSR1. */
+static void
+dump_tree_full(struct server *server, struct wlr_scene_node *node, int depth)
+{
+	int x = 0, y = 0;
+	wlr_scene_node_coords(node, &x, &y);
+	const char *type = get_special(server, node);
+	static const char *const names[] = {"tree", "rect", "buffer"};
+	fprintf(stderr, "%*s%s %s en=%d at %d,%d", depth * 2, "", names[node->type], type, node->enabled, x, y);
+	if (node->type == WLR_SCENE_NODE_BUFFER) {
+		struct wlr_scene_buffer *b = wlr_scene_buffer_from_node(node);
+		int w = b->dst_width ? b->dst_width : (b->buffer ? b->buffer->width : 0);
+		int h = b->dst_height ? b->dst_height : (b->buffer ? b->buffer->height : 0);
+		pixman_box32_t *e = pixman_region32_extents(&b->opaque_region);
+		fprintf(stderr, " size %dx%d tex=%d opaque=%d,%d-%d,%d alpha=%.2f", w, h, b->buffer != NULL,
+			e->x1, e->y1, e->x2, e->y2, b->opacity);
+	} else if (node->type == WLR_SCENE_NODE_RECT) {
+		struct wlr_scene_rect *r = wlr_scene_rect_from_node(node);
+		fprintf(stderr, " size %dx%d color %.2f,%.2f,%.2f,%.2f", r->width, r->height,
+			r->color[0], r->color[1], r->color[2], r->color[3]);
+	}
+	fputc('\n', stderr);
+	if (node->type == WLR_SCENE_NODE_TREE) {
+		struct wlr_scene_node *child;
+		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+		wl_list_for_each(child, &tree->children, link) {
+			dump_tree_full(server, child, depth + 1);
+		}
+	}
+}
+
+void
+debug_dump_scene_full(struct server *server)
+{
+	fprintf(stderr, "SCENEDUMP begin\n");
+	dump_tree_full(server, &server->scene->tree.node, 0);
+	fprintf(stderr, "SCENEDUMP end\n");
+}
+
 void
 debug_dump_scene(struct server *server)
 {
