@@ -180,8 +180,12 @@ handle_sigusr2(int signal, void *data)
 	}
 	if (!unplugged) {
 		struct output *victim = wex_lab_notopmost_output(server);
+		const char *which = getenv("WEX_LAB_OUTPUT_HOTPLUG");
 		if (!victim && !wl_list_empty(&server->outputs)) {
-			victim = wl_container_of(server->outputs.prev, victim, link);
+			/* "first": the first output (the others move up in the layout); anything else: the last */
+			victim = which && !strcmp(which, "first")
+				? wl_container_of(server->outputs.next, victim, link)
+				: wl_container_of(server->outputs.prev, victim, link);
 		}
 		if (victim) {
 			fprintf(stderr, "HOTPLUG unplug %s\n", victim->wlr_output->name);
