@@ -76,6 +76,15 @@ struct wex_effects_key {
 	bool has_mica_blur;
 };
 
+/* set_topmost: one output a shell-layer window is not topmost on. Keyed by the wlr_output with a destroy listener, so an
+ * output that goes away leaves the set (and a new one at the same address does not inherit it). */
+struct wex_notopmost {
+	struct wl_list link;       /* wex_window.not_topmost */
+	struct wex_window *win;
+	struct wlr_output *output;
+	struct wl_listener destroy;
+};
+
 struct wex_window {
 	struct wl_list link;       /* wex_window_manager.windows */
 	struct wex_window_manager *manager;
@@ -85,6 +94,7 @@ struct wex_window {
 	struct wex_scene *scene;
 	char handle[33];
 	uint32_t layer;
+	struct wl_list not_topmost;   /* struct wex_notopmost: the outputs a shell window is not topmost on (v21) */
 	uint32_t exclusive_edge;
 	uint32_t exclusive_size;
 	uint32_t focus_epoch;
@@ -159,6 +169,7 @@ void wex_window_on_view_destroy(struct wex_window *win);
 struct output;
 struct wlr_box;
 bool wex_view_is_shell_layer(const struct view *view); /* desktop or shell layer */
+void wex_view_output_changed(struct view *view);       /* a shell window follows its output's not-topmost state (v21) */
 uint32_t wex_view_exclusive_edge(const struct view *view);
 int wex_view_corner_radius(const struct view *view); /* 0..32, foreign frame as fallback */
 /* Takes the exclusive zones of the shell windows on the output off usable_area. */

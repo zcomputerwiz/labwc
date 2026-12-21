@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="20">
+  <interface name="wex_window_manager_v1" version="21">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -358,7 +358,7 @@
     </request>
   </interface>
 
-  <interface name="wex_window_v1" version="19">
+  <interface name="wex_window_v1" version="21">
     <description summary="window controls interface">
       Provides operations for stacking, layering, shell edge reservation,
       and direct activation. Its version is the manager's (get_window), as
@@ -662,6 +662,23 @@
       <arg name="width" type="int"/><arg name="height" type="int"/>
       <arg name="frame_width" type="int"/><arg name="frame_height" type="int"/>
       <arg name="scale" type="uint" summary="the scale the layout is for, in 120ths"/>
+    </request>
+
+    <request name="set_topmost" since="21">
+      <description summary="the shell-layer window is topmost on an output, or not">
+        For a window in the shell layer (set_layer shell); a no-op for any other layer. A shell window is topmost
+        by default: above every other window on every output. With topmost 0 for an output it is not topmost on
+        that output: while the window's primary output is that one, its node leaves the shell layer and takes
+        its place in the output's workspace stacking, where the stacking requests (place_above, place_below,
+        place_bottom and the handle forms) apply to it as to a normal window, below a full-screen view that
+        covers it. It stays a shell window otherwise (not in window cycling, not focused when mapped, its exclusive
+        edge unchanged) and is not hidden: an opaque view above it covers it. topmost 1 puts it back. Idempotent;
+        the state is per output and is kept by the compositor, not by the layer: set_layer does not reset it.
+        It goes with the object (a shell that disconnects or restarts starts topmost again) and with the output
+        (an output that goes away leaves the set).
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="topmost" type="uint" summary="1 topmost on this output, 0 not"/>
     </request>
   </interface>
   <interface name="wex_foreign_window_v1" version="20">

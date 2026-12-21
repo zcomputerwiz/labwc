@@ -475,6 +475,7 @@ view_discover_output(struct view *view, struct wlr_box *geometry)
 
 	if (output && output != view->output) {
 		view->output = output;
+		wex_view_output_changed(view);
 		/* Show fullscreen views above top-layer */
 		if (view->fullscreen) {
 			desktop_update_top_layer_visibility(view->server);
@@ -532,6 +533,7 @@ view_set_output(struct view *view, struct output *output)
 		return;
 	}
 	view->output = output;
+	wex_view_output_changed(view);
 	/* Show fullscreen views above top-layer */
 	if (view->fullscreen) {
 		desktop_update_top_layer_visibility(view->server);
