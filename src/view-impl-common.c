@@ -29,7 +29,9 @@ view_impl_move_to_back(struct view *view)
 void
 view_impl_map(struct view *view)
 {
-	desktop_focus_view(view, /*raise*/ true);
+	if (!view->born_minimized) {
+		desktop_focus_view(view, /*raise*/ true);
+	}
 	view_update_title(view);
 	view_update_app_id(view);
 	if (!view->been_mapped) {

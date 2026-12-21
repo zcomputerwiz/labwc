@@ -209,6 +209,9 @@ struct view {
 	bool minimized;
 	enum view_axis maximized;
 	bool fullscreen;
+	/* BINT-34: the client asked to be minimized before its first map. It maps as an ordinary window that is not focused;
+	 * the shell hosting it is handed the minimize with the group (wex_scene_create), as a native's full screen is */
+	bool born_minimized;
 	bool tearing_hint;
 	enum three_state force_tearing;
 	bool visible_on_all_workspaces;

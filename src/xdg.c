@@ -502,6 +502,13 @@ handle_request_minimize(struct wl_listener *listener, void *data)
 {
 	struct view *view = wl_container_of(listener, view, request_minimize);
 	bool minimized = xdg_toplevel_from_view(view)->requested.minimized;
+	if (minimized && !view->been_mapped && !view->mapped && view->server->wex_window_manager) {
+		/* BINT-34: minimized before the first commit. view_minimize on an unmapped view and then mapping it focuses it,
+		 * which restores it: it came up visible and active. Remembered instead: it maps unfocused, and the shell that
+		 * hosts it is handed the minimize with the group. */
+		view->born_minimized = true;
+		return;
+	}
 	/* BINT-24: a hosted native's request goes to the shell (xdg has no unset_minimized: only the set is forwarded) */
 	if (minimized && wex_foreign_request_state(view, 4, 1)) {
 		return;
