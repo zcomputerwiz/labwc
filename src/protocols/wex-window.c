@@ -804,6 +804,11 @@ restack_shell(struct wex_window *win)
 	if (win->view->scene_tree->node.parent != want) {
 		wlr_log(WLR_DEBUG, "wex: shell window %s", want == server->shell_tree ? "topmost" : "not topmost");
 		wlr_scene_node_reparent(&win->view->scene_tree->node, want);
+		/* a taskbar that is not topmost exists because a window covers it: the bottom of the normal stack is right for it,
+		 * and the stacking requests of the shell put it exactly where Wine's order has it when there is an addressable sibling */
+		if (want != server->shell_tree) {
+			wlr_scene_node_lower_to_bottom(&win->view->scene_tree->node);
+		}
 	}
 }
 

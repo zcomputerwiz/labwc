@@ -672,9 +672,9 @@
         its place in the output's workspace stacking, where the stacking requests (place_above, place_below,
         place_bottom and the handle forms) apply to it as to a normal window, below a full-screen view that
         covers it. It stays a shell window otherwise (not in window cycling, not focused when mapped, its exclusive
-        edge unchanged) and is not hidden: an opaque view above it covers it. The node is appended at the top of the
-        workspace stacking; the place_below or place_above the client sends in the same update puts it in order (at most one
-        frame on top). topmost 1 puts it back. Idempotent;
+        edge unchanged) and is not hidden: an opaque view above it covers it. The node is put at the bottom of the
+        workspace stacking, and the place_above or place_below the client sends in the same update puts it where its
+        z-order has it when the sibling is addressable (there is never a frame with it on top). topmost 1 puts it back. Idempotent;
         the state is per output and is kept by the compositor, not by the layer: set_layer does not reset it.
         It goes with the object (a shell that disconnects or restarts starts topmost again) and with the output
         (an output that goes away leaves the set).

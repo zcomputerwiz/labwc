@@ -261,8 +261,9 @@ dump_tree(struct server *server, struct wlr_scene_node *node,
  * has a texture. For direct-scanout work (the output's render list has one entry only when everything else is culled or
  * disabled): enabled nodes with a size that cover or overlap the output are the suspects. Sent by SIGUSR1. */
 static void
-dump_tree_full(struct server *server, struct wlr_scene_node *node, int depth)
+dump_tree_full(struct server *server, struct wlr_scene_node *node, int depth, bool parent_enabled)
 {
+	bool effective = parent_enabled && node->enabled;
 	int x = 0, y = 0;
 	wlr_scene_node_coords(node, &x, &y);
 	const char *type = get_special(server, node);
@@ -280,12 +281,17 @@ dump_tree_full(struct server *server, struct wlr_scene_node *node, int depth)
 		fprintf(stderr, " size %dx%d color %.2f,%.2f,%.2f,%.2f", r->width, r->height,
 			r->color[0], r->color[1], r->color[2], r->color[3]);
 	}
+	if (node->type != WLR_SCENE_NODE_TREE && effective && pixman_region32_not_empty(&node->visible)) {
+		/* what is left of the node after the nodes above it took their opaque parts: non-empty means it is in the render list */
+		pixman_box32_t *v = pixman_region32_extents(&node->visible);
+		fprintf(stderr, " VISIBLE=%d,%d-%d,%d", v->x1, v->y1, v->x2, v->y2);
+	}
 	fputc('\n', stderr);
 	if (node->type == WLR_SCENE_NODE_TREE) {
 		struct wlr_scene_node *child;
 		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
 		wl_list_for_each(child, &tree->children, link) {
-			dump_tree_full(server, child, depth + 1);
+			dump_tree_full(server, child, depth + 1, effective);
 		}
 	}
 }
@@ -294,7 +300,7 @@ void
 debug_dump_scene_full(struct server *server)
 {
 	fprintf(stderr, "SCENEDUMP begin\n");
-	dump_tree_full(server, &server->scene->tree.node, 0);
+	dump_tree_full(server, &server->scene->tree.node, 0, true);
 	fprintf(stderr, "SCENEDUMP end\n");
 }
 
