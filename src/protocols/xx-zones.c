@@ -58,6 +58,42 @@ generate_zone_token(void)
 	return xstrdup(token);
 }
 
+static size_t
+zone_count(struct lab_zone_manager *manager)
+{
+	size_t n = 0;
+	struct lab_zone *z;
+	wl_list_for_each(z, &manager->zones, link) {
+		n++;
+	}
+	return n;
+}
+
+/* A zone made for an output that was unplugged is freed as soon as no client resource and no zone item uses it (BINT-35;
+ * before, one per plug/unplug cycle stayed until shutdown). A zone that never lost its output is kept, so its handle stays
+ * valid for the clients that stored it. A handle of a freed zone no longer resolves: get_zone_from_handle looks it up in
+ * manager->zones. */
+static void
+zone_free_if_unused(struct lab_zone *zone)
+{
+	struct lab_zone_manager *manager = zone->manager;
+	struct lab_zone_item *item;
+
+	if (!zone->rehomed || !wl_list_empty(&zone->resources)) {
+		return;
+	}
+	wl_list_for_each(item, &manager->items, link) {
+		if (item->zone == zone) {
+			return;
+		}
+	}
+	wl_list_remove(&zone->output_destroy.link);
+	wl_list_remove(&zone->link);
+	free(zone->handle);
+	free(zone);
+	wlr_log(WLR_INFO, "zone freed, %zu zones left", zone_count(manager));
+}
+
 /* The output went away (an unplug). Before this the zone kept a pointer to the freed output, and the next set_position of
  * one of its items crashed (BINT-33). The zone moves to the first remaining output (BINT-35), as Windows moves windows to a
  * remaining monitor: a desktop-wide zone anchored at the unplugged output would otherwise place nothing any more. The
@@ -72,6 +108,7 @@ handle_zone_output_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&zone->output_destroy.link);
 	wl_list_init(&zone->output_destroy.link);
 	zone->output = NULL;
+	zone->rehomed = true;
 	wl_list_for_each(output, &zone->manager->server->outputs, link) {
 		if (output->wlr_output != dying && output_is_usable(output)) {
 			next = output;
@@ -79,11 +116,13 @@ handle_zone_output_destroy(struct wl_listener *listener, void *data)
 		}
 	}
 	if (!next) {
+		zone_free_if_unused(zone);
 		return;
 	}
 	zone->output = next;
 	wl_signal_add(&next->wlr_output->events.destroy, &zone->output_destroy);
 	lab_zone_update_output(zone);
+	zone_free_if_unused(zone);
 }
 
 struct lab_zone *
@@ -109,6 +148,7 @@ lab_zone_get_or_create(struct lab_zone_manager *manager, struct output *output,
 	zone->handle = generate_zone_token();
 	wl_list_init(&zone->resources);
 	wl_list_insert(manager->zones.prev, &zone->link);
+	wlr_log(WLR_INFO, "zone created, %zu zones", zone_count(manager));
 
 	return zone;
 }
@@ -311,8 +351,10 @@ zone_resource_destroy(struct wl_resource *resource)
 {
 	struct lab_zone_resource *zr = wl_resource_get_user_data(resource);
 	if (zr) {
+		struct lab_zone *zone = zr->zone;
 		wl_list_remove(&zr->link);
 		free(zr);
+		zone_free_if_unused(zone);
 	}
 }
 
@@ -458,8 +500,12 @@ zone_item_resource_destroy(struct wl_resource *resource)
 		if (item->view) {
 			item->view->zone_item = NULL;
 		}
+		struct lab_zone *zone = item->zone;
 		wl_list_remove(&item->link);
 		free(item);
+		if (zone) {
+			zone_free_if_unused(zone);
+		}
 	}
 }
 

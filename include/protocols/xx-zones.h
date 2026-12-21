@@ -24,6 +24,7 @@ struct lab_zone {
 	struct lab_zone_manager *manager;
 	struct output *output;
 	bool desktop_wide;         /* private shell space, anchored at output */
+	bool rehomed;              /* its output went away: freed when nothing uses it any more (BINT-35) */
 	char *handle;
 	struct wl_list resources;  /* struct lab_zone_resource.link */
 	struct wl_listener output_destroy;
