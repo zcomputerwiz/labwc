@@ -132,11 +132,22 @@ lab_zone_get_or_create(struct lab_zone_manager *manager, struct output *output,
 	assert(manager);
 	assert(output);
 
-	struct lab_zone *zone;
+	struct lab_zone *zone, *rehomed = NULL;
 	wl_list_for_each(zone, &manager->zones, link) {
 		if (zone->output == output && zone->desktop_wide == desktop_wide) {
-			return zone;
+			if (!zone->rehomed) {
+				return zone;
+			}
+			if (!rehomed) {
+				rehomed = zone;
+			}
 		}
+	}
+	/* Only a zone re-homed to this output matches (BINT-35): it becomes the output's own zone, kept like any other, so the
+	 * handle it already gave out stays valid. */
+	if (rehomed) {
+		rehomed->rehomed = false;
+		return rehomed;
 	}
 
 	zone = znew(*zone);
@@ -370,6 +381,7 @@ handle_zone_add_item(struct wl_client *client,
 	}
 
 	struct lab_zone *zone = zr->zone;
+	struct lab_zone *old_zone = item->zone;
 	if (item->zone && item->zone != zone) {
 		/* Emit item_left on previous zone resources for this client */
 		struct lab_zone_resource *prev_zr;
@@ -381,6 +393,9 @@ handle_zone_add_item(struct wl_client *client,
 	}
 
 	item->zone = zone;
+	if (old_zone && old_zone != zone) {
+		zone_free_if_unused(old_zone);
+	}
 	xx_zone_v1_send_item_entered(resource, item_resource);
 
 	struct border margin = ssd_get_margin(item->view->ssd);
@@ -420,7 +435,11 @@ handle_zone_remove_item(struct wl_client *client,
 	}
 
 	xx_zone_v1_send_item_left(resource, item_resource);
+	struct lab_zone *old_zone = item->zone;
 	item->zone = NULL;
+	if (old_zone) {
+		zone_free_if_unused(old_zone);
+	}
 }
 
 static const struct xx_zone_v1_interface zone_impl = {
@@ -604,6 +623,7 @@ lab_zone_manager_finish(struct server *server)
 	wl_list_for_each_safe(zone, zone_tmp, &manager->zones, link) {
 		struct lab_zone_resource *zr, *zr_tmp;
 		wl_list_for_each_safe(zr, zr_tmp, &zone->resources, link) {
+			wl_resource_set_user_data(zr->resource, NULL);
 			wl_list_remove(&zr->link);
 			free(zr);
 		}
