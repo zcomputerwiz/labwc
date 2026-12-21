@@ -877,6 +877,10 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	 * rather than losing it silently */
 	if (handover && !wex_foreign_can_request_state(native)) {
 		handover = 0;
+		/* nobody to hand the minimize to (BINT-34): it is applied here, the native has no minimized state of its own */
+		if (native->born_minimized) {
+			view_minimize(native, true);
+		}
 	}
 	if (handover & 1) {
 		view_set_fullscreen(native, false);

@@ -65,6 +65,8 @@ view_impl_map(struct view *view)
 void
 view_impl_unmap(struct view *view)
 {
+	/* a request that was never handed over (the native was not hosted) does not outlive its mapping (BINT-34) */
+	view->born_minimized = false;
 	struct server *server = view->server;
 	if (view == server->active_view) {
 		desktop_focus_topmost_view(server);

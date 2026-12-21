@@ -502,7 +502,8 @@ handle_request_minimize(struct wl_listener *listener, void *data)
 {
 	struct view *view = wl_container_of(listener, view, request_minimize);
 	bool minimized = xdg_toplevel_from_view(view)->requested.minimized;
-	if (minimized && !view->been_mapped && !view->mapped && view->server->wex_window_manager) {
+	if (minimized && !view->been_mapped && !view->mapped &&
+			wex_foreign_observer_can_request_state(view->server)) {
 		/* BINT-34: minimized before the first commit. view_minimize on an unmapped view and then mapping it focuses it,
 		 * which restores it: it came up visible and active. Remembered instead: it maps unfocused, and the shell that
 		 * hosts it is handed the minimize with the group. */

@@ -2981,6 +2981,24 @@ struct wex_manager_bound {
 	bool frame_events;   /* set_frame_events(1): a binding at 19 or later receives the frame event */
 };
 
+/* Before any native has a foreign window object (a request made before the first map): is an observer bound that could
+ * take a state hand-over? */
+bool
+wex_foreign_observer_can_request_state(struct server *server)
+{
+	struct wex_window_manager *manager = server->wex_window_manager;
+	if (!manager) {
+		return false;
+	}
+	struct wex_manager_bound *bound;
+	wl_list_for_each(bound, &manager->manager_resources, link) {
+		if (wl_resource_get_version(bound->resource) >= 20) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /* The frame event goes to every binding at 14 to 18 and, from 19 (D6 follow-up 1), only to one that asked for it: the
  * driver binds 19 for configure_foreign_frame and must not wake up on every frame. */
 static bool
