@@ -58,6 +58,17 @@ generate_zone_token(void)
 	return xstrdup(token);
 }
 
+/* The output went away (an unplug): the zone keeps its resources and items but no longer has an output; every user checks for it.
+ * Before this the zone kept a pointer to the freed output, and the next set_position of one of its items crashed (BINT-33). */
+static void
+handle_zone_output_destroy(struct wl_listener *listener, void *data)
+{
+	struct lab_zone *zone = wl_container_of(listener, zone, output_destroy);
+	wl_list_remove(&zone->output_destroy.link);
+	wl_list_init(&zone->output_destroy.link);
+	zone->output = NULL;
+}
+
 struct lab_zone *
 lab_zone_get_or_create(struct lab_zone_manager *manager, struct output *output,
 		bool desktop_wide)
@@ -75,6 +86,8 @@ lab_zone_get_or_create(struct lab_zone_manager *manager, struct output *output,
 	zone = znew(*zone);
 	zone->manager = manager;
 	zone->output = output;
+	zone->output_destroy.notify = handle_zone_output_destroy;
+	wl_signal_add(&output->wlr_output->events.destroy, &zone->output_destroy);
 	zone->desktop_wide = desktop_wide;
 	zone->handle = generate_zone_token();
 	wl_list_init(&zone->resources);
@@ -319,7 +332,7 @@ handle_zone_add_item(struct wl_client *client,
 		xx_zone_item_v1_send_position(item->resource, item->x, item->y);
 	} else if (item->has_pending_pos) {
 		xx_zone_item_v1_send_position(item->resource, item->pending_x, item->pending_y);
-	} else if (item->view->mapped) {
+	} else if (item->view->mapped && zone->output) {
 		struct wlr_box out_box = { 0 };
 		wlr_output_layout_get_box(item->manager->server->output_layout,
 			zone->output->wlr_output, &out_box);
@@ -532,6 +545,7 @@ lab_zone_manager_finish(struct server *server)
 			free(zr);
 		}
 		wl_list_remove(&zone->link);
+		wl_list_remove(&zone->output_destroy.link);
 		free(zone->handle);
 		free(zone);
 	}

@@ -812,6 +812,28 @@ restack_shell(struct wex_window *win)
 	}
 }
 
+struct output *
+wex_lab_notopmost_output(struct server *server)
+{
+	struct output *output;
+	wl_list_for_each(output, &server->outputs, link) {
+		struct view *v;
+		wl_list_for_each(v, &server->views, link) {
+			struct wex_window *win = v->wex_window;
+			struct wex_notopmost *entry;
+			if (!win) {
+				continue;
+			}
+			wl_list_for_each(entry, &win->not_topmost, link) {
+				if (entry->output == output->wlr_output) {
+					return output;
+				}
+			}
+		}
+	}
+	return NULL;
+}
+
 void
 wex_view_output_changed(struct view *view)
 {

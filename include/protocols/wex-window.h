@@ -169,6 +169,7 @@ void wex_window_on_view_destroy(struct wex_window *win);
 struct output;
 struct wlr_box;
 bool wex_view_is_shell_layer(const struct view *view); /* desktop or shell layer */
+struct output *wex_lab_notopmost_output(struct server *server);   /* tests only: an output a shell window is not topmost on */
 void wex_view_output_changed(struct view *view);       /* a shell window follows its output's not-topmost state (v21) */
 uint32_t wex_view_exclusive_edge(const struct view *view);
 int wex_view_corner_radius(const struct view *view); /* 0..32, foreign frame as fallback */

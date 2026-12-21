@@ -108,6 +108,7 @@ static struct wl_event_source *sigint_source;
 static struct wl_event_source *sigterm_source;
 static struct wl_event_source *sigchld_source;
 static struct wl_event_source *sigusr1_source;
+static struct wl_event_source *sigusr2_source;
 
 static void
 reload_config_and_theme(struct server *server)
@@ -161,6 +162,37 @@ static int
 handle_sigusr1(int signal, void *data)
 {
 	debug_dump_scene_full(data);
+	return 0;
+}
+
+/*
+ * FOR TESTS ONLY. With WEX_LAB_OUTPUT_HOTPLUG set, SIGUSR2 unplugs an output (the one a shell window is not topmost on, else the
+ * last) and, called again, plugs a new headless one: the hot-unplug paths cannot be driven from a headless lab otherwise (wex
+ * set_topmost state is kept per output; BINT-31). Without the variable the signal does nothing.
+ */
+static int
+handle_sigusr2(int signal, void *data)
+{
+	static bool unplugged;
+	struct server *server = data;
+	if (!getenv("WEX_LAB_OUTPUT_HOTPLUG")) {
+		return 0;
+	}
+	if (!unplugged) {
+		struct output *victim = wex_lab_notopmost_output(server);
+		if (!victim && !wl_list_empty(&server->outputs)) {
+			victim = wl_container_of(server->outputs.prev, victim, link);
+		}
+		if (victim) {
+			fprintf(stderr, "HOTPLUG unplug %s\n", victim->wlr_output->name);
+			wlr_output_destroy(victim->wlr_output);
+			unplugged = true;
+		}
+	} else {
+		fprintf(stderr, "HOTPLUG plug\n");
+		output_virtual_add(server, "HEADLESS-PLUG", NULL);
+		unplugged = false;
+	}
 	return 0;
 }
 
@@ -609,6 +641,8 @@ server_init(struct server *server)
 		event_loop, SIGCHLD, handle_sigchld, server);
 	sigusr1_source = wl_event_loop_add_signal(
 		event_loop, SIGUSR1, handle_sigusr1, server);
+	sigusr2_source = wl_event_loop_add_signal(
+		event_loop, SIGUSR2, handle_sigusr2, server);
 	server->wl_event_loop = event_loop;
 
 	/*
