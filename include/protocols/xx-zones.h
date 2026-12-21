@@ -54,6 +54,7 @@ void lab_zone_manager_init(struct server *server);
 void lab_zone_manager_finish(struct server *server);
 struct lab_zone *lab_zone_get_or_create(struct lab_zone_manager *manager, struct output *output, bool desktop_wide);
 void lab_zone_update_output(struct lab_zone *zone);
+void lab_zone_adopt_orphans(struct lab_zone_manager *manager, struct output *output);
 void lab_zone_item_notify_moved(struct lab_zone_item *item);
 void lab_zone_item_on_view_destroy(struct lab_zone_item *item);
 struct view *lookup_view_by_xdg_toplevel_public(struct server *server, struct wlr_xdg_toplevel *xdg_toplevel);

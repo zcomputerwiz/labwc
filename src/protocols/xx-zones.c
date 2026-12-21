@@ -550,6 +550,27 @@ lab_zone_item_notify_moved(struct lab_zone_item *item)
 	xx_zone_item_v1_send_position(item->resource, fx, fy);
 }
 
+/* A zone left with no output (the last one was unplugged) goes to an output that appears, so the items of its clients can be
+ * placed again (BINT-35 follow-up). Called when an output's layout is arranged; zones that have an output are not touched. */
+void
+lab_zone_adopt_orphans(struct lab_zone_manager *manager, struct output *output)
+{
+	struct lab_zone *zone;
+
+	if (!manager || !output_is_usable(output)) {
+		return;
+	}
+	wl_list_for_each(zone, &manager->zones, link) {
+		if (zone->output) {
+			continue;
+		}
+		zone->output = output;
+		wl_signal_add(&output->wlr_output->events.destroy, &zone->output_destroy);
+		lab_zone_update_output(zone);
+		wlr_log(WLR_INFO, "zone without an output moved to %s", output->wlr_output->name);
+	}
+}
+
 void
 lab_zone_update_output(struct lab_zone *zone)
 {

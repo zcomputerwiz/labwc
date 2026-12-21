@@ -113,6 +113,7 @@ layers_arrange(struct output *output)
 
 	output->usable_area = usable_area;
 	if (server->zone_manager) {
+		lab_zone_adopt_orphans(server->zone_manager, output);
 		struct lab_zone *z;
 		wl_list_for_each(z, &server->zone_manager->zones, link) {
 			if (z->output == output) {
