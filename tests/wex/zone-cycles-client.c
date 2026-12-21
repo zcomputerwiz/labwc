@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 
 /*
  * BINT-35: a foreign client that keeps one xx_zone_v1 for every wl_output that exists, as a shell would: it calls get_zone

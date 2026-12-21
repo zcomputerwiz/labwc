@@ -638,6 +638,9 @@ lab_zone_manager_finish(struct server *server)
 		if (item->view) {
 			item->view->zone_item = NULL;
 		}
+		if (item->resource) {
+			wl_resource_set_user_data(item->resource, NULL);
+		}
 		wl_list_remove(&item->link);
 		free(item);
 	}
