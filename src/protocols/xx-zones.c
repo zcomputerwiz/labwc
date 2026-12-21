@@ -58,15 +58,32 @@ generate_zone_token(void)
 	return xstrdup(token);
 }
 
-/* The output went away (an unplug): the zone keeps its resources and items but no longer has an output; every user checks for it.
- * Before this the zone kept a pointer to the freed output, and the next set_position of one of its items crashed (BINT-33). */
+/* The output went away (an unplug). Before this the zone kept a pointer to the freed output, and the next set_position of
+ * one of its items crashed (BINT-33). The zone moves to the first remaining output (BINT-35), as Windows moves windows to a
+ * remaining monitor: a desktop-wide zone anchored at the unplugged output would otherwise place nothing any more. The
+ * clients get the new size. With no output left the zone has none, and every user checks for that. */
 static void
 handle_zone_output_destroy(struct wl_listener *listener, void *data)
 {
 	struct lab_zone *zone = wl_container_of(listener, zone, output_destroy);
+	struct wlr_output *dying = data;
+	struct output *output, *next = NULL;
+
 	wl_list_remove(&zone->output_destroy.link);
 	wl_list_init(&zone->output_destroy.link);
 	zone->output = NULL;
+	wl_list_for_each(output, &zone->manager->server->outputs, link) {
+		if (output->wlr_output != dying && output_is_usable(output)) {
+			next = output;
+			break;
+		}
+	}
+	if (!next) {
+		return;
+	}
+	zone->output = next;
+	wl_signal_add(&next->wlr_output->events.destroy, &zone->output_destroy);
+	lab_zone_update_output(zone);
 }
 
 struct lab_zone *
