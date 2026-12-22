@@ -14,3 +14,4 @@ geometry-source-client
 *-protocol.c
 *-protocol.h
 output/
+shell-keys-client

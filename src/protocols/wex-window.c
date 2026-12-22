@@ -3731,6 +3731,7 @@ handle_manager_resource_destroy(struct wl_listener *listener, void *data)
 		manager->shell_keys_count = 0;
 		manager->shell_keys_sending = false;
 		manager->shell_keys_held = false;
+		manager->shell_keys_late = false;
 	}
 	wl_list_remove(&bound->destroy.link);
 	wl_list_remove(&bound->link);
@@ -3854,6 +3855,23 @@ wex_window_manager_has_shell_keys(struct wex_window_manager *manager)
 	return manager && manager->shell_keys_resource;
 }
 
+/* the modifiers left once a key is up: at its release they still contain the key's own one (wlr_keyboard_notify_key) */
+static uint32_t
+modifiers_without_key(uint32_t modifiers, uint32_t keysym)
+{
+	switch (keysym) {
+	case XKB_KEY_Shift_L: case XKB_KEY_Shift_R:
+		return modifiers & ~WLR_MODIFIER_SHIFT;
+	case XKB_KEY_Control_L: case XKB_KEY_Control_R:
+		return modifiers & ~WLR_MODIFIER_CTRL;
+	case XKB_KEY_Alt_L: case XKB_KEY_Alt_R: case XKB_KEY_Meta_L: case XKB_KEY_Meta_R:
+		return modifiers & ~WLR_MODIFIER_ALT;
+	case XKB_KEY_Super_L: case XKB_KEY_Super_R:
+		return modifiers & ~WLR_MODIFIER_LOGO;
+	}
+	return modifiers;
+}
+
 bool
 wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surface *focused,
 		uint32_t keycode, uint32_t keysym, uint32_t modifiers, bool pressed)
@@ -3875,6 +3893,8 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 			if (manager->shell_keys_late) {
 				wex_window_manager_v1_send_shell_key(manager->shell_keys_resource, keysym, modifiers,
 					WL_KEYBOARD_KEY_STATE_RELEASED);
+				/* all up: the shell ends by itself, a hold that is still on its way must not take the keyboard */
+				manager->shell_keys_late = modifiers_without_key(modifiers, keysym) != 0;
 			}
 			return false;
 		}
@@ -3906,7 +3926,7 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 	}
 	if (!manager->shell_keys_start_down && !manager->shell_keys_held) {
 		manager->shell_keys_sending = false;
-		manager->shell_keys_late = modifiers != 0;
+		manager->shell_keys_late = modifiers_without_key(modifiers, keysym) != 0;
 	}
 	return true;
 }

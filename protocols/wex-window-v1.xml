@@ -191,10 +191,12 @@
         Alt+F4), as an X11 window manager takes them with passive key grabs.
 
         While a client that is not connected to the private endpoint has the
-        keyboard and the session is not locked, a press that matches a listed
-        combination goes to this manager as a shell_key event instead of to
-        the client, and so does every key after it until that key is released
-        (with hold_keyboard, until release_keyboard). Clients on the private
+        keyboard, or nobody has it, and the session is not locked, a press
+        that matches a listed combination goes to this manager as a shell_key
+        event instead of to the client, and so does every key after it until
+        that key is released (with hold_keyboard, until release_keyboard).
+        If modifiers are still down then, their releases are sent to this
+        manager as well as to the client, up to the last one. Clients on the private
         endpoint, the Wine programs, keep their keys. Modifier state still
         reaches the focused client through wl_keyboard.modifiers.
 
@@ -213,6 +215,8 @@
         While keys go to the shell (after a shell_key press), they go on doing
         so until release_keyboard, also once the key that started it is
         released. The shell's Alt+Tab holds the keyboard until Alt is released.
+        A request that arrives after that key is up still counts while a
+        modifier of the combination is down; after that it is ignored.
       </description>
     </request>
     <request name="release_keyboard" since="15">

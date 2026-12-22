@@ -18,7 +18,8 @@ PROTO_GEN_C = \
 	xdg-decoration-unstable-v1-protocol.c \
 	wlr-virtual-pointer-unstable-v1-protocol.c \
 	virtual-keyboard-unstable-v1-protocol.c \
-	fractional-scale-v1-protocol.c
+	fractional-scale-v1-protocol.c \
+	ext-session-lock-v1-protocol.c
 
 PROTO_GEN_H = \
 	xx-zones-v1-client-protocol.h \
@@ -30,12 +31,13 @@ PROTO_GEN_H = \
 	xdg-decoration-unstable-v1-client-protocol.h \
 	wlr-virtual-pointer-unstable-v1-client-protocol.h \
 	virtual-keyboard-unstable-v1-client-protocol.h \
-	fractional-scale-v1-client-protocol.h
+	fractional-scale-v1-client-protocol.h \
+	ext-session-lock-v1-client-protocol.h
 
 PROTO_OBJS = $(PROTO_GEN_C:.c=.o)
 COMMON_OBJS = shm-common.o $(PROTO_OBJS)
 
-TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client
+TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client shell-keys-client
 
 all: $(TARGETS)
 
@@ -75,6 +77,12 @@ fractional-scale-v1-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/staging/fraction
 	$(WAYLAND_SCANNER) client-header $< $@
 
 fractional-scale-v1-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/staging/fractional-scale/fractional-scale-v1.xml
+	$(WAYLAND_SCANNER) private-code $< $@
+
+ext-session-lock-v1-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/staging/ext-session-lock/ext-session-lock-v1.xml
+	$(WAYLAND_SCANNER) client-header $< $@
+
+ext-session-lock-v1-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/staging/ext-session-lock/ext-session-lock-v1.xml
 	$(WAYLAND_SCANNER) private-code $< $@
 
 xdg-shell-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xml
@@ -148,6 +156,9 @@ geometry-source-client: geometry-source-client.o $(COMMON_OBJS)
 
 scale-edge-client: scale-edge-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
+shell-keys-client: shell-keys-client.o $(COMMON_OBJS)
+	$(CC) $(CFLAGS) -Wno-unused-parameter -o $@ $^ $(LIBS)
 
 clean:
 	rm -f $(TARGETS) *.o $(PROTO_GEN_C) $(PROTO_GEN_H)

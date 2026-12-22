@@ -339,6 +339,10 @@ run_check "Corner Radius Clamped: Point (240, 240) outside 32px corner is Red" \
 run_check "Corner Radius Clamped: Interior pixel (300, 300) remains Red" \
     python3 "$SCRIPT_DIR/verify.py" check-pixel "$OUT_DIR/13_corner_radius_clamp.png" 300 300 FF0000
 
+# The shell's key combinations: nobody has the keyboard, a locked session, hold_keyboard later than the keys (BINT-49)
+run_check "Shell keys: no focus, locked session, late hold_keyboard" \
+    "$SCRIPT_DIR/shell-keys-client" --socket wex-shell-0 --normal-socket wayland-0
+
 # TEST 20: wex_foreign_window_v1 v18 geometry_source (serial, scale, client resize, v17 compat)
 rm -f "$BARRIER_DIR"/*
 "$SCRIPT_DIR/geometry-source-client" --socket wex-shell-0 --normal-socket wayland-0 --barrier-dir "$BARRIER_DIR" &
