@@ -29,10 +29,9 @@ wait_loop(struct wex_context *ctx, int seconds)
 	}
 }
 
-/* WineExplorer: the protocols that only the private socket's clients see (server.c, protocol_is_shell_only) */
+/* WineExplorer: the protocols that only the private socket's clients see (server.c, protocol_is_shell_only). The two that nobody gets are
+ * run-closed-protocols.sh's */
 static const char * const shell_only[] = {
-	"zwlr_layer_shell_v1",
-	"ext_session_lock_manager_v1",
 	"zwlr_output_manager_v1",
 	"zwlr_output_power_manager_v1",
 	"zwlr_gamma_control_manager_v1",

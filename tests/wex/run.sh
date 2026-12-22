@@ -360,4 +360,8 @@ touch "$BARRIER_DIR/b_gs_scale_100_cont"
 run_check "Foreign Geometry Source (v18): configure_foreign serial, snapping, client resize 0, scale 120->180, v17 compat" \
     wait "$GS_PID"
 
+# with compositors of its own, without WEXCOMP_TEST_PROTOCOLS: here, so that nobody has to remember a second script
+run_check "Session lock and layer shell are closed (run-closed-protocols.sh)" \
+    bash "$SCRIPT_DIR/run-closed-protocols.sh" "$OUT_DIR/closed"
+
 wex_finish "Compositor checks"

@@ -3729,6 +3729,7 @@ handle_manager_resource_destroy(struct wl_listener *listener, void *data)
 	if (manager->shell_keys_resource == bound->resource) {
 		manager->shell_keys_resource = NULL;
 		manager->shell_keys_refused_pid = 0;
+		manager->shell_keys_refusals = 0;
 		manager->shell_keys_count = 0;
 		manager->shell_keys_sending = false;
 		manager->shell_keys_held = false;
@@ -3816,7 +3817,8 @@ handle_manager_set_shell_keys(struct wl_client *client, struct wl_resource *reso
 		pid_t pid = 0, owner_pid = 0;
 		wl_client_get_credentials(client, &pid, NULL, NULL);
 		wl_client_get_credentials(owner, &owner_pid, NULL, NULL);
-		if (pid != manager->shell_keys_refused_pid) {
+		if (pid != manager->shell_keys_refused_pid && manager->shell_keys_refusals < 10) {
+			manager->shell_keys_refusals++;
 			manager->shell_keys_refused_pid = pid;
 			/* an error, so that the session log explains a shell without its keys */
 			wlr_log(WLR_ERROR, "shell keys: refused for process %d, process %d has them", (int)pid, (int)owner_pid);
