@@ -3856,11 +3856,14 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 	}
 	modifiers &= SHELL_KEY_MODIFIERS;
 	if (!manager->shell_keys_sending) {
-		/* only a press of a listed combination, while a native client has the keyboard */
-		if (!pressed || !focused || !focused->resource) {
+		/*
+		 * Only a press of a listed combination, while a native client has the keyboard or nobody has it (the
+		 * program in front died): with no surface to send it to, the key would be lost, Alt+Tab included.
+		 */
+		if (!pressed) {
 			return false;
 		}
-		if (wex_client_is_privileged(wl_resource_get_client(focused->resource), manager->server)) {
+		if (focused && focused->resource && wex_client_is_privileged(wl_resource_get_client(focused->resource), manager->server)) {
 			return false;
 		}
 		bool listed = false;
