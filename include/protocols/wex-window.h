@@ -40,7 +40,8 @@ struct wex_window_manager {
 	struct wl_client *peek_client;
 
 	/* Shell keys (v15): combinations taken from native clients for the shell */
-	struct wl_resource *shell_keys_resource; /* owner of the list */
+	struct wl_resource *shell_keys_resource; /* owner of the list, until its connection ends */
+	pid_t shell_keys_refused_pid;            /* the last caller refused, so that it is logged once */
 	uint32_t shell_keys[32][2];              /* keysym, modifiers */
 	size_t shell_keys_count;
 	bool shell_keys_sending;                 /* keys go to the shell */

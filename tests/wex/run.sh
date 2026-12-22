@@ -26,6 +26,7 @@ echo "=========================================================="
 export WLR_BACKENDS=headless
 export WLR_RENDERER=pixman
 export WLR_HEADLESS_OUTPUTS=1
+export WEXCOMP_TEST_PROTOCOLS=1   # session lock and layer shell, which nobody gets otherwise (run-closed-protocols.sh)
 export XDG_RUNTIME_DIR="$(mktemp -d /tmp/wex-run-XXXXXX)"
 chmod 700 "$XDG_RUNTIME_DIR"
 export WAYLAND_DISPLAY="wayland-0"

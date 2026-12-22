@@ -321,6 +321,17 @@ protocol_is_privileged(const struct wl_interface *iface)
 }
 
 /*
+ * WineExplorer: nobody may lock the session with a surface of its own or put a layer over everything (BINT-54). Nothing in
+ * WineExplorer uses these two: the lock screen is LightDM's, the taskbar and the desktop are wex_window_v1 layers. The
+ * private socket is no protection, every Windows program connects there. tests/wex sees them with WEXCOMP_TEST_PROTOCOLS=1.
+ */
+static bool
+protocol_is_closed(const struct wl_interface *iface)
+{
+	return !strcmp(iface->name, "ext_session_lock_manager_v1") || !strcmp(iface->name, "zwlr_layer_shell_v1");
+}
+
+/*
  * WineExplorer: the protocols that make a client part of the shell. Panels and desktop layers, the lock screen,
  * display configuration and control of other clients' windows belong to Explorer, so only clients of the private
  * wex-shell socket (Explorer and the Windows programs it starts) see them. Native programs on the ordinary socket
@@ -434,6 +445,9 @@ server_global_filter(const struct wl_client *client, const struct wl_global *glo
 	if (server->wex_window_manager && global == server->wex_window_manager->global) {
 		return wex_client_is_privileged(client, server);
 	}
+	if (protocol_is_closed(iface) && !server->wex_test_protocols) {
+		return false;
+	}
 	if (protocol_is_shell_only(iface) && !wex_client_is_privileged(client, server)) {
 		return false;
 	}
@@ -497,6 +511,14 @@ get_headless_backend(struct wlr_backend *backend, void *data)
 	if (wlr_backend_is_headless(backend)) {
 		struct wlr_backend **headless = data;
 		*headless = backend;
+	}
+}
+
+static void
+find_real_backend(struct wlr_backend *backend, void *data)
+{
+	if (!wlr_backend_is_headless(backend)) {
+		*(bool *)data = true;
 	}
 }
 
@@ -671,6 +693,21 @@ server_init(struct server *server)
 		wlr_log(WLR_ERROR, "unable to create backend");
 		fprintf(stderr, helpful_seat_error_message);
 		exit(EXIT_FAILURE);
+	}
+
+	/*
+	 * Only when every backend is headless: a user's programs can write to the files the session takes its environment
+	 * from, and the variable alone would open these protocols at the next logon.
+	 */
+	const char *test_protocols = getenv("WEXCOMP_TEST_PROTOCOLS");
+	if (test_protocols && !strcmp(test_protocols, "1")) {
+		bool real = !wlr_backend_is_multi(server->backend) && !wlr_backend_is_headless(server->backend);
+		if (wlr_backend_is_multi(server->backend)) {
+			wlr_multi_for_each_backend(server->backend, find_real_backend, &real);
+		}
+		server->wex_test_protocols = !real;
+		wlr_log(WLR_ERROR, "WEXCOMP_TEST_PROTOCOLS %s", real ? "ignored: the backend is not headless"
+			: "set: session lock and layer shell are open on the private socket");
 	}
 
 	/* Create headless backend to enable adding virtual outputs later on */
