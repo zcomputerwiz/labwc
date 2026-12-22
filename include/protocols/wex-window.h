@@ -46,6 +46,7 @@ struct wex_window_manager {
 	bool shell_keys_sending;                 /* keys go to the shell */
 	bool shell_keys_held;                    /* hold_keyboard */
 	bool shell_keys_start_down;
+	bool shell_keys_late;                    /* the sending ended with modifiers down: hold_keyboard may be on its way */
 	uint32_t shell_keys_start;               /* the keycode that started the sending */
 };
 

@@ -3816,6 +3816,7 @@ handle_manager_set_shell_keys(struct wl_client *client, struct wl_resource *reso
 	manager->shell_keys_resource = manager->shell_keys_count ? resource : NULL;
 	manager->shell_keys_sending = false;
 	manager->shell_keys_held = false;
+	manager->shell_keys_late = false;
 	wlr_log(WLR_DEBUG, "shell keys: %zu combinations", manager->shell_keys_count);
 }
 
@@ -3823,8 +3824,14 @@ static void
 handle_manager_hold_keyboard(struct wl_client *client, struct wl_resource *resource)
 {
 	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
-	if (manager && manager->shell_keys_resource == resource && manager->shell_keys_sending) {
+	if (!manager || manager->shell_keys_resource != resource) {
+		return;
+	}
+	/* a quick Tab can be up again before the shell's answer to its press gets here */
+	if (manager->shell_keys_sending || manager->shell_keys_late) {
+		manager->shell_keys_sending = true;
 		manager->shell_keys_held = true;
+		manager->shell_keys_late = false;
 	}
 }
 
@@ -3861,7 +3868,18 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 		 * program in front died): with no surface to send it to, the key would be lost, Alt+Tab included.
 		 */
 		if (!pressed) {
+			/*
+			 * The shell has not had its chance to hold the keyboard yet: without this release (Alt after a
+			 * quick Tab) its Alt+Tab would never end. The focused client gets it too, as after any combination.
+			 */
+			if (manager->shell_keys_late) {
+				wex_window_manager_v1_send_shell_key(manager->shell_keys_resource, keysym, modifiers,
+					WL_KEYBOARD_KEY_STATE_RELEASED);
+			}
 			return false;
+		}
+		if (!modifiers) {
+			manager->shell_keys_late = false;
 		}
 		if (focused && focused->resource && wex_client_is_privileged(wl_resource_get_client(focused->resource), manager->server)) {
 			return false;
@@ -3877,6 +3895,7 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 		}
 		manager->shell_keys_sending = true;
 		manager->shell_keys_held = false;
+		manager->shell_keys_late = false;
 		manager->shell_keys_start = keycode;
 		manager->shell_keys_start_down = true;
 	}
@@ -3887,6 +3906,7 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 	}
 	if (!manager->shell_keys_start_down && !manager->shell_keys_held) {
 		manager->shell_keys_sending = false;
+		manager->shell_keys_late = modifiers != 0;
 	}
 	return true;
 }
