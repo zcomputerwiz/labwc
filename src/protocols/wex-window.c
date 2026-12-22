@@ -1657,6 +1657,18 @@ handle_wex_window_restore(struct wl_client *client, struct wl_resource *resource
     if (win && win->view && win->view->minimized) view_minimize(win->view, false);
 }
 
+/* The pid of the native's Wayland client, from its socket's credentials. An X11 view's pid does not come from a
+ * Wayland socket and is not passed on. */
+static uint32_t
+foreign_client_pid(struct view *view)
+{
+	if (view->type != LAB_XDG_SHELL_VIEW) {
+		return 0;
+	}
+	pid_t pid = view->impl->get_pid(view);
+	return pid > 0 ? (uint32_t)pid : 0;
+}
+
 static void
 handle_wex_window_associate_foreign(struct wl_client *client,
 		struct wl_resource *resource, const char *token, const char *handle)
@@ -1689,6 +1701,9 @@ handle_wex_window_associate_foreign(struct wl_client *client,
 			frame->foreign = foreign;
 			foreign->frame = frame;
 			view->wex_foreign_frame = frame;
+		}
+		if (wl_resource_get_version(resource) >= 22) {
+			wex_window_v1_send_foreign_client(resource, foreign_client_pid(view));
 		}
 		wex_window_v1_send_foreign_association(resource,
 			WEX_WINDOW_V1_ASSOCIATION_STATUS_PREPARED);
@@ -4141,7 +4156,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 21, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 22, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

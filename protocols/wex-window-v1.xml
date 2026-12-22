@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="21">
+  <interface name="wex_window_manager_v1" version="22">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -358,7 +358,7 @@
     </request>
   </interface>
 
-  <interface name="wex_window_v1" version="21">
+  <interface name="wex_window_v1" version="22">
     <description summary="window controls interface">
       Provides operations for stacking, layering, shell edge reservation,
       and direct activation. Its version is the manager's (get_window), as
@@ -682,6 +682,18 @@
       <arg name="output" type="object" interface="wl_output"/>
       <arg name="topmost" type="uint" summary="1 topmost on this output, 0 not"/>
     </request>
+    <event name="foreign_client" since="22">
+      <description summary="process that owns the reserved native view">
+        Process id of the native view's Wayland client, as the compositor
+        reads it from the client's socket; never a value the client supplied.
+        Zero when unknown, and always for X11 views. Sent right before
+        foreign_association with status prepared, and valid until the next
+        foreign_association with another status, or until this client sends
+        associate_foreign again. It is the process that opened the
+        connection, in the compositor's process id namespace.
+      </description>
+      <arg name="pid" type="uint"/>
+    </event>
   </interface>
   <interface name="wex_foreign_window_v1" version="20">
     <description summary="supplemental native window observation">
