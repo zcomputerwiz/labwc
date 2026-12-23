@@ -103,10 +103,15 @@ static void
 set_fullscreen_from_request(struct view *view,
 		struct wlr_xdg_toplevel_requested *requested)
 {
-	if (!view->fullscreen && requested->fullscreen
-			&& requested->fullscreen_output) {
-		view_set_output(view, output_from_wlr_output(view->server,
-			requested->fullscreen_output));
+	if (requested->fullscreen && requested->fullscreen_output) {
+		struct output *output = output_from_wlr_output(view->server,
+			requested->fullscreen_output);
+		if (!view->fullscreen) {
+			view_set_output(view, output);
+		} else if (output != view->output && output_is_usable(output)) {
+			/* full screen already: the client wants it on another output */
+			view_move_to_output(view, output);
+		}
 	}
 	view_set_fullscreen(view, requested->fullscreen);
 }
