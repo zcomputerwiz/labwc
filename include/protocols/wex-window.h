@@ -33,6 +33,7 @@ struct wex_window_manager {
 	struct wl_resource *thumbnail_resource; /* owner of the thumbnail list */
 	struct wl_list manager_resources; /* struct wex_manager_bound.link */
 	uint64_t frame_counter;
+	bool moved;   /* a wex_window.moved is set */
 	bool peek_active;
 	char peek_target[33];
 	char peek_keep[64][33];
@@ -136,6 +137,7 @@ struct wex_window {
 	bool corner_frame;   /* the corner pieces are those of a visible frame (effects_frame) */
 	struct wex_effects_key effects_key;
 	bool effects_valid;
+	bool moved;   /* since the last wex_window_update_effects(), at a scale where that matters */
 
 	/* Live thumbnails (v14) */
 	struct wlr_scene_tree *thumbnail_tree;
@@ -166,8 +168,10 @@ struct wex_window {
 void wex_window_update_effects(struct wex_window *win);
 /* server->active_view changed: the shadow of an active window is stronger. Both may be NULL. */
 void wex_window_active_changed(struct view *old_view, struct view *new_view);
-/* the view has another place: its pieces are fitted to the output's pixels again */
+/* the view has another place: its pieces are fitted to the output's pixels again before the next frame */
 void wex_window_view_moved(struct view *view);
+/* before an output is drawn; MANAGER may be NULL */
+void wex_window_manager_before_frame(struct wex_window_manager *manager);
 void wex_window_drop_thumbnails(struct wex_window *win);
 /* when: the display time of a present event, NULL for the time of the commit */
 void wex_window_manager_on_output_commit(struct wex_window_manager *manager, const struct timespec *when);

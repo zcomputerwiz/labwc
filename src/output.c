@@ -266,6 +266,7 @@ output_render(struct output *output)
 
 		pending->tearing_page_flip = output_get_tearing_allowance(output);
 
+		wex_window_manager_before_frame(output->server->wex_window_manager);
 		bool committed = lab_wlr_scene_output_commit(scene_output, pending);
 		wex_frame_trace(output, WEX_TRACE_RENDER,
 			committed ? "scene commit ok" : "scene commit nothing to do or failed");

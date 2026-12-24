@@ -2,9 +2,11 @@
 /*
  * Helpers shared by wex-window.c and wex-scene.c for the scene buffers of a client surface (COMPOSITOR_REVIEW K2).
  */
+#include <assert.h>
 #include <math.h>
 #include <pixman.h>
 #include <stdlib.h>
+#include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/util/log.h>
@@ -63,7 +65,9 @@ wex_surface_fits_scale(struct wlr_surface *surface, double scale, struct wlr_fbo
 		return false;
 	}
 	wlr_surface_get_buffer_source_box(surface, source);
-	return fabs(source->width - state->width * scale) <= 1 && fabs(source->height - state->height * scale) <= 1;
+	/* a client that rounds the window's two edges can be off by a logical pixel */
+	double slack = fmax(scale, 1);
+	return fabs(source->width - state->width * scale) <= slack && fabs(source->height - state->height * scale) <= slack;
 }
 
 /* the place of logical coordinate AT of a surface in its buffer of SIZE pixels, when the surface is at ORIGIN of its output */
@@ -91,49 +95,105 @@ piece_pixels(struct wex_surface_piece *piece, struct wlr_box box, struct wlr_fbo
 	return x2 > x1 && y2 > y1;
 }
 
-/* the piece's crop, clipped to the surface's current size (nothing when it has none or no area) */
-static void
-piece_apply_crop(struct wex_surface_piece *piece)
+/* the part of the surface's buffer that is shown in BOX, by the sizes of both */
+static struct wlr_fbox
+box_source(struct wlr_surface *surface, struct wlr_box box)
 {
-	struct wlr_surface *surface = piece->surface;
-	if (!piece->has_crop || !surface) {
-		return;
-	}
-	struct wlr_box surface_box = {0, 0, surface->current.width, surface->current.height};
-	struct wlr_box clipped = {0};
-	if (piece->crop.width <= 0 || piece->crop.height <= 0 ||
-			!wlr_box_intersection(&clipped, &piece->crop, &surface_box)) {
-		clipped = (struct wlr_box){0};
-	}
-	wex_surface_crop_buffer(piece->buffer, surface, clipped);
-	struct wlr_fbox pixels;
-	if (clipped.width > 0 && clipped.height > 0 && piece_pixels(piece, clipped, &pixels)) {
-		wlr_scene_buffer_set_source_box(piece->buffer, &pixels);
-	}
+	const struct wlr_surface_state *state = &surface->current;
+	int width = state->buffer_width;
+	int height = state->buffer_height;
+	struct wlr_fbox source;
+
+	wlr_surface_get_buffer_source_box(surface, &source);
+	wlr_fbox_transform(&source, &source, state->transform, width, height);
+	wlr_output_transform_coords(state->transform, &width, &height);
+	source = (struct wlr_fbox){
+		.x = source.x + box.x * source.width / state->width,
+		.y = source.y + box.y * source.height / state->height,
+		.width = box.width * source.width / state->width,
+		.height = box.height * source.height / state->height,
+	};
+	wlr_fbox_transform(&source, &source, wlr_output_transform_invert(state->transform), width, height);
+	return source;
 }
 
+/* The place of the piece and the part of the buffer it shows: its crop, clipped to the surface's current size, or the whole
+ * surface. Each value is set once and to its last value: every change of one damages the whole node. */
+static void
+piece_place(struct wex_surface_piece *piece)
+{
+	struct wlr_surface *surface = piece->surface;
+	struct wlr_box whole = { 0, 0, surface->current.width, surface->current.height }, box = whole;
+	struct wlr_fbox source;
+	pixman_region32_t opaque;
+
+	if (piece->has_crop) {
+		bool empty = !wlr_box_intersection(&box, &piece->crop, &whole);
+		wlr_scene_node_set_enabled(&piece->buffer->node, !empty);
+		if (empty) {
+			return;
+		}
+		wlr_scene_node_set_position(&piece->buffer->node, box.x, box.y);
+	}
+	wlr_scene_buffer_set_dest_size(piece->buffer, box.width, box.height);
+	if (piece->invisible || wlr_box_empty(&box)) {
+		return;
+	}
+	if (!piece->has_crop || !piece_pixels(piece, box, &source)) {
+		source = box_source(surface, box);
+	}
+	wlr_scene_buffer_set_transform(piece->buffer, surface->current.transform);
+	wlr_scene_buffer_set_source_box(piece->buffer, &source);
+	pixman_region32_init(&opaque);
+	pixman_region32_copy(&opaque, &surface->opaque_region);
+	pixman_region32_translate(&opaque, -box.x, -box.y);
+	pixman_region32_intersect_rect(&opaque, &opaque, 0, 0, box.width, box.height);
+	wlr_scene_buffer_set_opaque_region(piece->buffer, &opaque);
+	pixman_region32_fini(&opaque);
+}
+
+/* the client's buffer that the piece holds, or NULL */
+static struct wlr_client_buffer *
+piece_client_buffer(struct wex_surface_piece *piece)
+{
+	return piece->buffer->buffer ? wlr_client_buffer_get(piece->buffer->buffer) : NULL;
+}
+
+/* A client's buffer in shared memory is a texture that wlroots updates in place with the damage of the next commit, if
+ * nobody else holds it. The holds of wlroots' own scene surfaces do not count (n_ignore_locks), and neither do these: the
+ * piece takes the next buffer in the same commit. */
+static void
+piece_set_buffer(struct wex_surface_piece *piece, struct wlr_client_buffer *next, const pixman_region32_t *damage)
+{
+	struct wlr_client_buffer *last = piece_client_buffer(piece);
+
+	if (last) {
+		assert(last->n_ignore_locks > 0);
+		last->n_ignore_locks--;
+	}
+	if (next) {
+		next->n_ignore_locks++;
+	}
+	wlr_scene_buffer_set_buffer_with_damage(piece->buffer, next ? &next->base : NULL, damage);
+}
+
+/* what a scene surface does on its surface's commit. A piece does not wait for a drm-syncobj acquire point as a scene
+ * surface does; Wine's frames are shm, which has none. */
 static void
 piece_sync(struct wex_surface_piece *piece)
 {
 	struct wlr_surface *surface = piece->surface;
-	if (!surface || !surface->buffer) {
-		wlr_scene_buffer_set_buffer(piece->buffer, NULL);
+	if (!surface) {
 		return;
 	}
-	/* what a scene surface does on its surface's commit: the whole surface again (a crop left from the last buffer could
-	 * reach past a new, smaller texture, which wlroots asserts on), then this piece's own crop clipped to the new size.
-	 * Notes on the buffer itself: a plain lock on the client buffer is not the scene surface's own, which wlroots discounts,
-	 * so wlroots may not reuse the texture of an shm buffer in place with its damage (a full upload per commit; Wine
-	 * frames are small). A piece also does not wait for a drm-syncobj acquire point as a scene surface does; Wine's frames
-	 * are shm, which has none. */
-	struct wlr_fbox source;
-	wlr_surface_get_buffer_source_box(surface, &source);
-	wlr_scene_buffer_set_source_box(piece->buffer, &source);
-	wlr_scene_buffer_set_dest_size(piece->buffer, surface->current.width, surface->current.height);
-	wlr_scene_buffer_set_opaque_region(piece->buffer, &surface->opaque_region);
-	wlr_scene_buffer_set_transform(piece->buffer, surface->current.transform);
-	wlr_scene_buffer_set_buffer_with_damage(piece->buffer, &surface->buffer->base, &surface->buffer_damage);
-	piece_apply_crop(piece);
+	if (surface->buffer) {
+		piece_place(piece);
+	}
+	if (piece->invisible) {
+		/* only its size counts; without a buffer it is not drawn */
+		return;
+	}
+	piece_set_buffer(piece, surface->buffer, surface->buffer ? &surface->buffer_damage : NULL);
 }
 
 static void
@@ -175,6 +235,11 @@ static void
 piece_node_destroyed(struct wl_listener *listener, void *data)
 {
 	struct wex_surface_piece *piece = wl_container_of(listener, piece, node_destroy);
+	struct wlr_client_buffer *buffer = piece_client_buffer(piece);
+	if (buffer) {
+		assert(buffer->n_ignore_locks > 0);
+		buffer->n_ignore_locks--;   /* wlroots lets go of it after this */
+	}
 	wlr_addon_finish(&piece->addon);
 	wl_list_remove(&piece->commit.link);
 	wl_list_remove(&piece->surface_destroy.link);
@@ -311,7 +376,9 @@ wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box)
 	struct wex_surface_piece *piece = wl_container_of(addon, piece, addon);
 	piece->crop = box;
 	piece->has_crop = true;
-	piece_apply_crop(piece);
+	if (piece->surface) {
+		piece_place(piece);
+	}
 }
 
 void
@@ -329,8 +396,8 @@ wex_surface_piece_set_grid(struct wlr_scene_buffer *buffer, double scale, int x,
 	piece->scale = scale;
 	piece->grid_x = x;
 	piece->grid_y = y;
-	if (used) {
-		piece_apply_crop(piece);
+	if (used && piece->surface) {
+		piece_place(piece);
 	}
 }
 
@@ -341,7 +408,7 @@ wex_surface_piece_set_invisible(struct wlr_scene_buffer *buffer)
 	if (addon) {
 		struct wex_surface_piece *piece = wl_container_of(addon, piece, addon);
 		piece->invisible = true;
-		wlr_scene_buffer_set_opacity(buffer, 0.0f);
+		piece_set_buffer(piece, NULL, NULL);
 	}
 }
 
@@ -389,40 +456,4 @@ wex_surface_piece_create(struct wlr_scene_tree *parent, struct wlr_surface *surf
 	wl_signal_add(&piece->buffer->node.events.destroy, &piece->node_destroy);
 	piece_sync(piece);
 	return piece->buffer;
-}
-
-void
-wex_surface_crop_buffer(struct wlr_scene_buffer *buffer, struct wlr_surface *surface, struct wlr_box box)
-{
-	if (!buffer) {
-		return;
-	}
-	wlr_scene_node_set_enabled(&buffer->node, box.width > 0 && box.height > 0);
-	if (box.width <= 0 || box.height <= 0) {
-		return;
-	}
-	struct wlr_fbox source;
-	wlr_surface_get_buffer_source_box(surface, &source);
-	int width = surface->current.buffer_width;
-	int height = surface->current.buffer_height;
-	wlr_fbox_transform(&source, &source, surface->current.transform, width, height);
-	wlr_output_transform_coords(surface->current.transform, &width, &height);
-	double source_width = source.width, source_height = source.height;
-	source.x += (double)box.x * source_width / surface->current.width;
-	source.y += (double)box.y * source_height / surface->current.height;
-	source.width = (double)box.width * source_width / surface->current.width;
-	source.height = (double)box.height * source_height / surface->current.height;
-	wlr_fbox_transform(&source, &source, wlr_output_transform_invert(surface->current.transform), width, height);
-	wlr_scene_buffer_set_source_box(buffer, &source);
-	wlr_scene_buffer_set_dest_size(buffer, box.width, box.height);
-	wlr_scene_node_set_position(&buffer->node, box.x, box.y);
-	/* The scene surface's own commit already updates transform, alpha and buffer.
-	 * Clip the surface-coordinate opaque region to this particular piece. */
-	pixman_region32_t opaque;
-	pixman_region32_init(&opaque);
-	pixman_region32_copy(&opaque, &surface->opaque_region);
-	pixman_region32_translate(&opaque, -box.x, -box.y);
-	pixman_region32_intersect_rect(&opaque, &opaque, 0, 0, box.width, box.height);
-	wlr_scene_buffer_set_opaque_region(buffer, &opaque);
-	pixman_region32_fini(&opaque);
 }

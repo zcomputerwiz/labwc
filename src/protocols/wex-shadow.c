@@ -2,9 +2,9 @@
 
 /*
  * The shadows of Windows 11 frames, as WineExplorer's X11 compositor draws them (src/dlls/wexhost/compose.c; the numbers
- * are the same and must stay so). Windows has one picture for windows of any size: fixed corners, and sides that are
- * stretched between them. It is three blurred boxes, moved down, which were fitted to measurements. Each kind is computed
- * once, as eight small buffers.
+ * are the same and must stay so: scripts/wexbuild-root/dwm-frame-check.py there checks both). Windows has one picture for
+ * windows of any size: fixed corners, and sides that are stretched between them. It is three blurred boxes, moved down,
+ * which were fitted to measurements. Each kind is computed once, as eight small buffers.
  */
 #include <math.h>
 #include <stdlib.h>
@@ -158,6 +158,9 @@ picture(enum wex_shadow_kind kind, int i)
 	box = (struct wlr_box){ box.x - MARGIN, box.y - MARGIN, box.width + 2 * MARGIN, box.height + 2 * MARGIN };
 	struct lab_data_buffer *buffer = buffer_create_cairo(box.width, box.height, 1);
 
+	if (!buffer) {
+		return NULL;
+	}
 	cairo_surface_flush(buffer->surface);
 	for (int y = 0; y < box.height; y++) {
 		uint32_t *line = (uint32_t *)((char *)buffer->data + y * buffer->stride);

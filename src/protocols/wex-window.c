@@ -2075,6 +2075,40 @@ scene_node_set_enabled(struct wlr_scene_node *node, bool enabled)
 	}
 }
 
+/* The tree that holds the scene surface of a window and its subsurfaces, or NULL if that is the content tree (Xwayland),
+ * which belongs to view_set_shade(). */
+static struct wlr_scene_node *
+root_tree(struct wex_window *win, struct wlr_scene_buffer *root)
+{
+	struct wlr_scene_tree *tree = root->node.parent;
+	return tree == win->view->content_tree ? NULL : &tree->node;
+}
+
+static void
+show_root(struct wex_window *win, struct wlr_scene_buffer *root)
+{
+	scene_node_set_enabled(&root->node, true);
+	scene_node_set_enabled(root_tree(win, root), true);
+}
+
+/* Hides the scene surface of a framed window, whose place its pieces take. At each commit of the surface wlroots enables
+ * that node again, and to disable it again would damage all of the window for a change of a few pixels: so the tree that
+ * holds it is disabled, unless there is something else in it. Returns whether the node was shown. */
+static bool
+hide_framed_root(struct wex_window *win, struct wlr_scene_buffer *root)
+{
+	struct wlr_scene_node *tree = root_tree(win, root);
+	bool shown = root->node.enabled && (!tree || tree->enabled);
+
+	if (tree && wl_list_length(&root->node.parent->children) == 1) {
+		scene_node_set_enabled(tree, false);
+	} else {
+		scene_node_set_enabled(&root->node, false);
+		scene_node_set_enabled(tree, true);
+	}
+	return shown;
+}
+
 static void
 scene_tree_destroy_and_null(struct wlr_scene_tree **tree)
 {
@@ -2106,7 +2140,7 @@ drop_corner_pieces(struct wex_window *win)
 		struct wlr_scene_buffer *root =
 			wex_surface_find_buffer(&win->view->content_tree->node, win->view->surface);
 		if (root) {
-			scene_node_set_enabled(&root->node, true);
+			show_root(win, root);
 #if HAVE_SCENEFX
 			struct server *server = win->manager ? win->manager->server : (win->view ? win->view->server : NULL);
 			if (server && server->fx_renderer) {
@@ -2411,7 +2445,8 @@ frame_piece_accepts_input(struct wlr_scene_buffer *buffer, double *sx, double *s
 }
 
 /* compute_corner_slices() for a scale that is no whole number: the steps are whole logical pixels, one or two of the output,
- * and end as near to the border's circle as these allow. The boxes are relative to ctx->inner. */
+ * and end as near to the border's circle as these allow. The boxes are relative to ctx->inner. Their number depends on the
+ * radius only, not on where the window is, so that the pieces stay when it moves: those not needed are empty. */
 static size_t
 frame_corner_slices(const struct effects_ctx *ctx, struct wlr_box slices[65])
 {
@@ -2421,11 +2456,13 @@ frame_corner_slices(const struct effects_ctx *ctx, struct wlr_box slices[65])
 	/* the inner edge of the border, in pixels */
 	int left = place->off[0] + 1, right = wex_surface_pixels(scale, place->origin_x, place->width) - place->off[2] - 1;
 	int top = place->off[1] + 1, bottom = wex_surface_pixels(scale, place->origin_y, place->height) - place->off[3] - 1;
+	/* the inner box begins at most one logical pixel before the border's inner edge */
+	const size_t steps = MIN(ctx->radius + 2, 32);
 	size_t count = 0;
 	int first = 0, last = in.height;
 
 	for (int side = 0; side < 2; side++) {
-		for (int i = 0; i < 32 && last > first; i++) {
+		for (size_t i = 0; i < steps && last > first; i++) {
 			int row = side ? last - 1 : first;
 			int y1 = wex_surface_pixels(scale, place->origin_y, in.y + row);
 			int y2 = wex_surface_pixels(scale, place->origin_y, in.y + row + 1);
@@ -2445,6 +2482,9 @@ frame_corner_slices(const struct effects_ctx *ctx, struct wlr_box slices[65])
 			while (x2 > x1 && wex_surface_pixels(scale, place->origin_x, x2 - 1) >= right - inset - 0.5) x2--;
 			slices[count++] = (struct wlr_box){ x1 - in.x, row, x2 - x1, 1 };
 			if (side) last--; else first++;
+		}
+		while (count < (side + 1) * steps) {
+			slices[count++] = (struct wlr_box){0};
 		}
 	}
 	slices[count++] = (struct wlr_box){ 0, first, in.width, last - first };
@@ -2484,7 +2524,6 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 	}
 	slices[count++] = (struct wlr_box){ 0, 0, ctx->width, ctx->height };
 
-	bool root_was_enabled = ctx->root->node.enabled;
 	if (!win->corner_tree || !win->corner_frame || win->num_corner_pieces != count) {
 		drop_corner_pieces(win);
 		win->effects_valid = false;
@@ -2515,7 +2554,7 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 			}
 		}
 	}
-	scene_node_set_enabled(&ctx->root->node, false);
+	bool root_was_shown = hide_framed_root(win, ctx->root);
 	wlr_scene_node_set_position(&win->corner_tree->node, -ctx->geometry.x, -ctx->geometry.y);
 	for (size_t i = 0; i < count; i++) {
 		win->corner_pieces[i].box = slices[i];
@@ -2535,12 +2574,14 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 	if (win->corner_pieces[count - 1].buffer) {
 		wex_surface_voter_attach(&win->corner_voter, win->view->server->scene,
 			win->corner_pieces[count - 1].buffer, ctx->surface);
-		if (root_was_enabled) {
+		if (root_was_shown) {
 			wex_surface_voter_assert(&win->corner_voter);
 		}
 	}
 }
 
+/* The mouse can move a window several times in one frame of the output: it is only marked here, and what depends on its place
+ * is done once, by wex_window_manager_before_frame(). */
 void
 wex_window_view_moved(struct view *view)
 {
@@ -2549,7 +2590,23 @@ wex_window_view_moved(struct view *view)
 
 	/* with whole numbers every place is alike */
 	if (win && win->num_corner_pieces && scale != round(scale)) {
-		wex_window_update_effects(win);
+		win->moved = win->manager->moved = true;
+	}
+}
+
+void
+wex_window_manager_before_frame(struct wex_window_manager *manager)
+{
+	struct wex_window *win;
+
+	if (!manager || !manager->moved) {
+		return;
+	}
+	manager->moved = false;
+	wl_list_for_each(win, &manager->windows, link) {
+		if (win->moved) {
+			wex_window_update_effects(win);
+		}
 	}
 }
 
@@ -2586,7 +2643,7 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 		}
 		int r = (win->scene || !has_buffer) ? 0 : radius;
 		if (root) {
-			scene_node_set_enabled(&root->node, true);
+			show_root(win, root);
 			wlr_scene_buffer_set_corner_radius(root, r,
 				r > 0 ? CORNER_LOCATION_ALL : CORNER_LOCATION_NONE);
 			if (!root->node.data) {
@@ -2621,9 +2678,12 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 		if (radius == 0 || win->scene || !has_buffer) {
 			drop_corner_pieces(win);
 			if (root) {
-				scene_node_set_enabled(&root->node, true);
+				show_root(win, root);
 			}
 		} else if (root) {
+			if (win->corner_frame) {
+				drop_corner_pieces(win);
+			}
 			bool root_was_enabled = root->node.enabled;
 			scene_node_set_enabled(&root->node, false);
 			count = compute_corner_slices(width, height, radius, slices);
@@ -2807,6 +2867,9 @@ effects_backdrop(struct wex_window *win, struct effects_ctx *ctx, bool want_back
 #endif
 			} else if (count > 0) {
 				for (size_t i = 0; i < count; i++) {
+					if (wlr_box_empty(&slices[i])) {
+						continue;
+					}
 					struct wlr_scene_rect *rect = wlr_scene_rect_create(
 						win->backdrop_tree, slices[i].width, slices[i].height, bcolor);
 					if (rect) {
@@ -3041,6 +3104,7 @@ wex_window_update_effects(struct wex_window *win)
 	if (!win) {
 		return;
 	}
+	win->moved = false;
 	if (!win->view || !win->view->surface) {
 		drop_corner_pieces(win);
 		drop_effects(win);

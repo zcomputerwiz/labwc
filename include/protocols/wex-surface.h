@@ -14,19 +14,12 @@ struct wlr_scene_buffer *wex_surface_find_buffer(struct wlr_scene_node *node,
 	struct wlr_surface *surface);
 
 /*
- * Make BUFFER show the part BOX (surface-local, logical pixels) of SURFACE: the source box, the destination size and
- * position, and the surface's opaque region clipped to the piece. A box with no area only disables the node.
- */
-void wex_surface_crop_buffer(struct wlr_scene_buffer *buffer, struct wlr_surface *surface,
-	struct wlr_box box);
-
-/*
  * A scene buffer under PARENT that shows SURFACE's current buffer, kept up to date on every commit of the surface, but that
  * is NOT a scene surface: wlroots makes every scene surface send the surface its own preferred scale from the output its
  * node overlaps most, so several nodes of one wl_surface (the frame's ring pieces, parked or sized for another scale and
  * so overlapping a neighbouring output) outvoted the view's own output and the surface flipped between two scales
  * (BINT-27). A piece never speaks for the surface; the surface's main scene surface does. Crop it with
- * wex_surface_crop_buffer(). NULL when out of memory. It frees itself with its node or when the surface is destroyed.
+ * wex_surface_piece_set_crop(). NULL when out of memory. It frees itself with its node or when the surface is destroyed.
  */
 struct wlr_scene_buffer *wex_surface_piece_create(struct wlr_scene_tree *parent, struct wlr_surface *surface);
 
@@ -58,8 +51,7 @@ int wex_surface_pixels(double scale, int origin, int at);
 /* whether the surface's buffer has one pixel for each of an output with this scale, and its size then */
 bool wex_surface_fits_scale(struct wlr_surface *surface, double scale, struct wlr_fbox *source);
 
-/* A piece that only takes input and says which outputs the surface is on: opacity 0, which the surface's own opacity (alpha
- * modifier) does not change. */
+/* A piece that only takes input and says which outputs the surface is on: it has a size but no buffer, so it is not drawn. */
 void wex_surface_piece_set_invisible(struct wlr_scene_buffer *buffer);
 bool wex_surface_piece_is_invisible(struct wlr_scene_buffer *buffer);
 
