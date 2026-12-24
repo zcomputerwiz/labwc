@@ -17,6 +17,7 @@ enum wex_shadow_kind {
 	WEX_SHADOW_SQUARE_INACTIVE,
 	WEX_SHADOW_AERO,             /* not measured: Windows 10's around round corners */
 	WEX_SHADOW_AERO_INACTIVE,
+	WEX_SHADOW_CLASS,            /* menus, tooltips and lists (CS_DROPSHADOW), Windows 10: right and below only */
 	WEX_SHADOW_KINDS
 };
 

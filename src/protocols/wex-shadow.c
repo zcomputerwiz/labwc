@@ -44,6 +44,7 @@ static const struct shape {
 	{ 0, { 18, 19, 17, 16 }, .first = { 30, 28, 50, 54 } },
 	{ 6, { 17, 16, 21, 22 }, .first = { 42, 39, 56, 60 }, SQUARE_SIDES },
 	{ 6, { 18, 19, 17, 16 }, .first = { 30, 28, 50, 54 } },
+	{ 5, { 0, 0, 5, 5 }, .first = { 0, 0, 113, 113 } },   /* class_part */
 #undef SQUARE_SIDES
 };
 
@@ -77,6 +78,15 @@ fall(const struct shape *shape, int side, double d)
 	return a + (b - a) * (d - i);
 }
 
+/* the shadow of a class is a box moved to the right and down, which begins as softly as it ends */
+static double
+class_part(int at, int size)
+{
+	static const unsigned char side[] = { 113, 84, 43, 14, 3 };
+	int i = at < 5 ? 4 - at : at - size;
+	return i < 0 ? 1 : i < 5 ? side[i] / 113.0 : 0;
+}
+
 /* the alpha, 0 to 255, at pixel x, y of a frame of BOX_W x BOX_H */
 static double
 alpha_at(const struct shape *shape, int x, int y)
@@ -87,6 +97,9 @@ alpha_at(const struct shape *shape, int x, int y)
 	int in_y = (y < BOX_H - 1 - y ? y : BOX_H - 1 - y) - 1;
 	int dx = round > in_x ? round - in_x : 0, dy = round > in_y ? round - in_y : 0;
 
+	if (shape == &shapes[WEX_SHADOW_CLASS]) {
+		return x < BOX_W && y < BOX_H ? 0 : 113 * class_part(x, BOX_W) * class_part(y, BOX_H);
+	}
 	if (shape->box[0].alpha != 0) {
 		if (in_x >= 0 && in_y >= 0 && dx * dx + dy * dy <= round * round) {
 			return 0;
@@ -203,8 +216,13 @@ wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int 
 			to.height = in_y + reach[i & 2 ? BOTTOM : TOP];
 		} else if (i - 4 == LEFT || i - 4 == RIGHT) {
 			to = (struct wlr_box){ i - 4 == LEFT ? -reach[LEFT] : width - one, in_y, reach[i - 4] + one, height - 2 * in_y };
+			/* stretched: from the middle of the first pixel to that of the last, as nothing is beyond them */
+			source.y = 0.5;
+			source.height -= 1;
 		} else {
 			to = (struct wlr_box){ in_x, i - 4 == TOP ? -reach[TOP] : height - one, width - 2 * in_x, reach[i - 4] + one };
+			source.x = 0.5;
+			source.width -= 1;
 		}
 		if (to.width > 0 && to.height > 0) {
 			show(parent, picture(kind, i), source, to);
