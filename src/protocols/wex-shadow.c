@@ -142,6 +142,8 @@ piece(const struct shape *shape, int i)
 	return (struct wlr_box){ x1, y1, x2 - x1, y2 - y1 };
 }
 
+/* The picture of piece i, with a pixel more on each side: Pixman's bilinear filter can round to just beyond the end of the
+ * source box, and beyond the picture it finds nothing, which was a light line in the shadow. */
 static struct lab_data_buffer *
 picture(enum wex_shadow_kind kind, int i)
 {
@@ -150,6 +152,7 @@ picture(enum wex_shadow_kind kind, int i)
 	}
 	const struct shape *shape = &shapes[kind];
 	struct wlr_box box = piece(shape, i);
+	box = (struct wlr_box){ box.x - 1, box.y - 1, box.width + 2, box.height + 2 };
 	struct lab_data_buffer *buffer = buffer_create_cairo(box.width, box.height, 1);
 
 	cairo_surface_flush(buffer->surface);
@@ -216,7 +219,7 @@ wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int 
 			to.height = in_y + reach[i & 2 ? BOTTOM : TOP];
 		} else if (i - 4 == LEFT || i - 4 == RIGHT) {
 			to = (struct wlr_box){ i - 4 == LEFT ? -reach[LEFT] : width - one, in_y, reach[i - 4] + one, height - 2 * in_y };
-			/* stretched: from the middle of the first pixel to that of the last, as nothing is beyond them */
+			/* stretched: from the middle of the first pixel to that of the last */
 			source.y = 0.5;
 			source.height -= 1;
 		} else {
@@ -224,6 +227,8 @@ wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int 
 			source.x = 0.5;
 			source.width -= 1;
 		}
+		source.x += 1;   /* the pixel around the picture */
+		source.y += 1;
 		if (to.width > 0 && to.height > 0) {
 			show(parent, picture(kind, i), source, to);
 		}
