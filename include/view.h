@@ -135,6 +135,8 @@ struct view_impl {
 	void (*set_activated)(struct view *view, bool activated);
 	void (*set_fullscreen)(struct view *view, bool fullscreen);
 	void (*notify_tiled)(struct view *view);
+	/* the user resizes the view with the mouse (from then until it ends) */
+	void (*set_resizing)(struct view *view, bool resizing);
 	/*
 	 * client_request is true if the client unmapped its own
 	 * surface; false if we are just minimizing the view. The two

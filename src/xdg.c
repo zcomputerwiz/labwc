@@ -753,6 +753,17 @@ xdg_toplevel_view_notify_tiled(struct view *view)
 	wlr_xdg_toplevel_set_tiled(xdg_toplevel_from_view(view), edge);
 }
 
+/* Wine takes a size only with a state that asks for it, so without this one its windows do not follow the mouse */
+static void
+xdg_toplevel_view_set_resizing(struct view *view, bool resizing)
+{
+	/* also called while the view is being unmapped or destroyed */
+	struct wlr_xdg_surface *surface = xdg_toplevel_view_from_view(view)->xdg_surface;
+	if (surface && surface->initialized && surface->toplevel) {
+		wlr_xdg_toplevel_set_resizing(surface->toplevel, resizing);
+	}
+}
+
 static struct view *
 lookup_view_by_xdg_toplevel(struct server *server,
 		struct wlr_xdg_toplevel *xdg_toplevel)
@@ -982,6 +993,7 @@ static const struct view_impl xdg_toplevel_view_impl = {
 	.set_activated = xdg_toplevel_view_set_activated,
 	.set_fullscreen = xdg_toplevel_view_set_fullscreen,
 	.notify_tiled = xdg_toplevel_view_notify_tiled,
+	.set_resizing = xdg_toplevel_view_set_resizing,
 	.unmap = xdg_toplevel_view_unmap,
 	.maximize = xdg_toplevel_view_maximize,
 	.minimize = xdg_toplevel_view_minimize,
