@@ -615,6 +615,7 @@ view_moved(struct view *view)
 	}
 	wex_foreign_window_update(view);
 	wex_scene_view_moved(view);
+	wex_window_view_moved(view);
 }
 
 void

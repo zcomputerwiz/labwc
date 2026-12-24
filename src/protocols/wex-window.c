@@ -2390,6 +2390,11 @@ struct effects_ctx {
 	bool border;
 	struct wlr_box inner;
 	int inner_radius;
+	int corner;          /* the frame's sides begin after so much of a corner */
+	/* with a scale the frame can begin within the first pixels of its box; place is for the pictures of shadow and border */
+	double scale;
+	int origin_x, origin_y;   /* of the surface, on its output */
+	struct wex_frame_place place;
 	struct wlr_box slices[70];
 	size_t count;
 #if HAVE_SCENEFX
@@ -2405,14 +2410,55 @@ frame_piece_accepts_input(struct wlr_scene_buffer *buffer, double *sx, double *s
 	return false;
 }
 
+/* compute_corner_slices() for a scale that is no whole number: the steps are whole logical pixels, one or two of the output,
+ * and end as near to the border's circle as these allow. The boxes are relative to ctx->inner. */
+static size_t
+frame_corner_slices(const struct effects_ctx *ctx, struct wlr_box slices[65])
+{
+	const struct wex_frame_place *place = &ctx->place;
+	const struct wlr_box in = { ctx->inner.x - ctx->frame.x, ctx->inner.y - ctx->frame.y, ctx->inner.width, ctx->inner.height };
+	const double scale = ctx->scale, radius = ctx->radius * scale - 1;
+	/* the inner edge of the border, in pixels */
+	int left = place->off[0] + 1, right = wex_surface_pixels(scale, place->origin_x, place->width) - place->off[2] - 1;
+	int top = place->off[1] + 1, bottom = wex_surface_pixels(scale, place->origin_y, place->height) - place->off[3] - 1;
+	size_t count = 0;
+	int first = 0, last = in.height;
+
+	for (int side = 0; side < 2; side++) {
+		for (int i = 0; i < 32 && last > first; i++) {
+			int row = side ? last - 1 : first;
+			int y1 = wex_surface_pixels(scale, place->origin_y, in.y + row);
+			int y2 = wex_surface_pixels(scale, place->origin_y, in.y + row + 1);
+			double inset = 0;
+
+			if (side ? bottom - y2 >= radius : y1 - top >= radius) {
+				break;
+			}
+			for (int y = y1; y < y2; y++) {
+				double depth = radius - fmax(side ? bottom - y - 0.5 : y + 0.5 - top, 0);
+				if (depth > 0) {
+					inset += (radius - sqrt(fmax(radius * radius - depth * depth, 0))) / (y2 - y1);
+				}
+			}
+			int x1 = in.x, x2 = in.x + in.width;
+			while (x1 < x2 && wex_surface_pixels(scale, place->origin_x, x1 + 1) <= left + inset + 0.5) x1++;
+			while (x2 > x1 && wex_surface_pixels(scale, place->origin_x, x2 - 1) >= right - inset - 0.5) x2--;
+			slices[count++] = (struct wlr_box){ x1 - in.x, row, x2 - x1, 1 };
+			if (side) last--; else first++;
+		}
+	}
+	slices[count++] = (struct wlr_box){ 0, first, in.width, last - first };
+	return count;
+}
+
 /* The corners of a visible frame: the parts of the window that are seen, and above them the whole window, invisible, which
  * takes the input (also in the bands around the frame) and speaks for the surface on outputs and scale. */
 static void
 effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 {
-	struct wlr_box *slices = ctx->slices, f = ctx->frame;
+	struct wlr_box *slices = ctx->slices, f = ctx->frame, in = ctx->inner;
 	size_t count = 0;
-	int r = ctx->radius;
+	int n = ctx->corner;
 	bool scenefx = false;
 
 #if HAVE_SCENEFX
@@ -2421,7 +2467,8 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 	if (scenefx) {
 		slices[count++] = (struct wlr_box){ 0, 0, ctx->inner.width, ctx->inner.height };
 	} else {
-		count = compute_corner_slices(ctx->inner.width, ctx->inner.height, ctx->inner_radius, slices);
+		count = ctx->border && ctx->scale != round(ctx->scale) ? frame_corner_slices(ctx, slices) :
+			compute_corner_slices(ctx->inner.width, ctx->inner.height, ctx->inner_radius, slices);
 	}
 	for (size_t i = 0; i < count; i++) {
 		slices[i].x += ctx->inner.x;
@@ -2429,10 +2476,11 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 	}
 	ctx->count = count;   /* the backdrop is below these */
 	if (ctx->border && !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_OWN)) {
-		slices[count++] = (struct wlr_box){ f.x + r, f.y, f.width - 2 * r, 1 };
-		slices[count++] = (struct wlr_box){ f.x + r, f.y + f.height - 1, f.width - 2 * r, 1 };
-		slices[count++] = (struct wlr_box){ f.x, f.y + r, 1, f.height - 2 * r };
-		slices[count++] = (struct wlr_box){ f.x + f.width - 1, f.y + r, 1, f.height - 2 * r };
+		int right = in.x + in.width, bottom = in.y + in.height;
+		slices[count++] = (struct wlr_box){ f.x + n, f.y, f.width - 2 * n, in.y - f.y };
+		slices[count++] = (struct wlr_box){ f.x + n, bottom, f.width - 2 * n, f.y + f.height - bottom };
+		slices[count++] = (struct wlr_box){ f.x, f.y + n, in.x - f.x, f.height - 2 * n };
+		slices[count++] = (struct wlr_box){ right, f.y + n, f.x + f.width - right, f.height - 2 * n };
 	}
 	slices[count++] = (struct wlr_box){ 0, 0, ctx->width, ctx->height };
 
@@ -2481,7 +2529,7 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 			wlr_scene_buffer_set_corner_radius(win->corner_pieces[0].buffer, ctx->inner_radius, CORNER_LOCATION_ALL);
 		}
 		/* what is drawn into the window by others and fills it: only a frame of the window's own has that */
-		apply_scenefx_corner_radius_tree(&win->view->content_tree->node, r, ctx->width, ctx->height);
+		apply_scenefx_corner_radius_tree(&win->view->content_tree->node, ctx->radius, ctx->width, ctx->height);
 	}
 #endif
 	if (win->corner_pieces[count - 1].buffer) {
@@ -2490,6 +2538,18 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 		if (root_was_enabled) {
 			wex_surface_voter_assert(&win->corner_voter);
 		}
+	}
+}
+
+void
+wex_window_view_moved(struct view *view)
+{
+	struct wex_window *win = view->wex_window;
+	double scale = view->output && view->output->wlr_output ? view->output->wlr_output->scale : 1;
+
+	/* with whole numbers every place is alike */
+	if (win && win->num_corner_pieces && scale != round(scale)) {
+		wex_window_update_effects(win);
 	}
 }
 
@@ -2810,16 +2870,29 @@ effects_shadow(struct wex_window *win, struct effects_ctx *ctx)
 		if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW) &&
 				(win->shadow_tree = wlr_scene_tree_create(win->view->scene_tree))) {
 			wlr_scene_node_set_position(&win->shadow_tree->node, x, y);
-			wex_shadow_create(win->shadow_tree, kind, ctx->frame.width, ctx->frame.height, scale);
+			wex_shadow_create(win->shadow_tree, kind, &ctx->place);
 		}
 		if (ctx->border && ctx->count > 0 && !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_NO_BORDER) &&
 				(win->border_tree = wlr_scene_tree_create(win->view->scene_tree))) {
 			/* #757575 at 40 %, as uxtheme draws it into other frames, or as DWMWA_BORDER_COLOR has it */
 			uint32_t color = win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_BORDER_COLOR ?
 				0xff000000 | win->frame_color : 0x66757575;
+			/* what a gap between border and content shows; a title of another colour has a wrong pixel or two */
+			struct wlr_box boxes[ARRAY_SIZE(ctx->slices)];
+			struct wex_border_content content = { boxes, ctx->count,
+				win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_DARK ? 0xff202020 : 0xffffffff };
+			for (size_t i = 0; i < ctx->count; i++) {
+				boxes[i] = ctx->slices[i];
+				boxes[i].x -= ctx->frame.x;
+				boxes[i].y -= ctx->frame.y;
+			}
+			bool gaps = ctx->scale != round(ctx->scale) && !win->effects_backdrop;
+#if HAVE_SCENEFX
+			gaps = gaps && !ctx->scenefx_active;
+#endif
 			wlr_scene_node_set_position(&win->border_tree->node, x, y);
-			wex_border_create(win->border_tree, color, ctx->frame.width, ctx->frame.height, ctx->radius,
-				win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_OWN);
+			wex_border_create(win->border_tree, color, &ctx->place, ctx->radius * ctx->scale, ctx->corner,
+				win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_OWN, gaps ? &content : NULL);
 		}
 		return;
 	}
@@ -2880,10 +2953,86 @@ effects_shadow(struct wex_window *win, struct effects_ctx *ctx)
 			}
 		}
 		if (win->shadow_tree) {
-			wex_shadow_create(win->shadow_tree, WEX_SHADOW_CLASS, width, height,
-				win->view->output ? win->view->output->wlr_output->scale : 1.0);
+			struct wex_frame_place place = { .width = width, .height = height, .scale = ctx->scale };
+			wex_shadow_create(win->shadow_tree, WEX_SHADOW_CLASS, &place);
 		}
 	}
+}
+
+/* The visible frame (set_frame) in the window: the smallest box of logical pixels around it, and its place in that */
+static void
+effects_place(struct wex_window *win, struct effects_ctx *ctx)
+{
+	struct view *view = win->view;
+	const int length[2] = { ctx->width, ctx->height };
+	int from[2] = {0}, to[2] = { ctx->width, ctx->height }, off[4] = {0};
+	struct wlr_box area = {0};
+	struct wlr_fbox source;
+
+	ctx->scale = 1;
+	if (view->output && view->output->wlr_output) {
+		wlr_output_layout_get_box(view->server->output_layout, view->output->wlr_output, &area);
+		ctx->scale = view->output->wlr_output->scale;
+	}
+	ctx->origin_x = view->current.x - ctx->geometry.x - area.x;
+	ctx->origin_y = view->current.y - ctx->geometry.y - area.y;
+	if (win->frame_flags) {
+		bool fits = ctx->has_buffer && wex_surface_fits_scale(ctx->surface, ctx->scale, &source);
+
+		for (int d = 0; d < 2; d++) {
+			int origin = d ? ctx->origin_y : ctx->origin_x;
+			double first = win->frame_insets[d], last = win->frame_insets[d + 2];
+
+			from[d] = fits ? ceil(first) : round(first);
+			to[d] = length[d] - (fits ? ceil(last) : round(last));
+			if (!fits) {
+				continue;
+			}
+			int begin = round(first * ctx->scale), end = (d ? source.height : source.width) - round(last * ctx->scale);
+			while (from[d] > 0 && wex_surface_pixels(ctx->scale, origin, from[d]) > begin) from[d]--;
+			while (to[d] < length[d] && wex_surface_pixels(ctx->scale, origin, to[d]) < end) to[d]++;
+			off[d] = MAX(begin - wex_surface_pixels(ctx->scale, origin, from[d]), 0);
+			off[d + 2] = MAX(wex_surface_pixels(ctx->scale, origin, to[d]) - end, 0);
+		}
+	}
+	if (to[0] <= from[0] || to[1] <= from[1]) {
+		from[0] = from[1] = 0;
+		to[0] = length[0];
+		to[1] = length[1];
+		memset(off, 0, sizeof(off));
+	}
+	ctx->frame = (struct wlr_box){ from[0], from[1], to[0] - from[0], to[1] - from[1] };
+	ctx->place = (struct wex_frame_place){
+		.width = ctx->frame.width, .height = ctx->frame.height, .scale = ctx->scale,
+		.origin_x = ctx->origin_x + ctx->frame.x, .origin_y = ctx->origin_y + ctx->frame.y,
+	};
+	memcpy(ctx->place.off, off, sizeof(off));
+}
+
+/* The content within the frame's border of one pixel. Where no logical pixel begins just there it begins with the border:
+ * better that than a gap at the corners. Its own corners are rounder then, so that nothing is seen outside of the border's. */
+static void
+effects_inner(struct effects_ctx *ctx)
+{
+	const struct wex_frame_place *place = &ctx->place;
+	const int length[2] = { place->width, place->height }, origin[2] = { place->origin_x, place->origin_y };
+	int from[2], to[2], beyond = 0, deepest = 0;
+
+	for (int d = 0; d < 2; d++) {
+		int begin = place->off[d] + 1, end = wex_surface_pixels(ctx->scale, origin[d], length[d]) - place->off[d + 2] - 1;
+
+		for (from[d] = 0; wex_surface_pixels(ctx->scale, origin[d], from[d] + 1) <= begin; from[d]++) {
+		}
+		for (to[d] = length[d]; wex_surface_pixels(ctx->scale, origin[d], to[d] - 1) >= end; to[d]--) {
+		}
+		beyond = MAX(beyond, begin - wex_surface_pixels(ctx->scale, origin[d], from[d]));
+		beyond = MAX(beyond, wex_surface_pixels(ctx->scale, origin[d], to[d]) - end);
+		deepest = MAX(deepest, MAX(place->off[d], place->off[d + 2]));
+	}
+	ctx->inner = (struct wlr_box){ ctx->frame.x + from[0], ctx->frame.y + from[1], to[0] - from[0], to[1] - from[1] };
+	double radius = ctx->radius * ctx->scale - 1;
+	ctx->inner_radius = beyond ? ceil((radius + 1.7 * beyond) / ctx->scale) : round(radius / ctx->scale);
+	ctx->corner = ceil(ctx->radius + deepest / ctx->scale);
 }
 
 void
@@ -2927,10 +3076,7 @@ wex_window_update_effects(struct wex_window *win)
 		.server = server, .scenefx_active = scenefx_active, .blur_enabled = blur_enabled,
 #endif
 	};
-	struct wlr_box whole = { 0, 0, width, height };
-	struct wlr_box frame = { win->frame_left, win->frame_top,
-		width - win->frame_left - win->frame_right, height - win->frame_top - win->frame_bottom };
-	ctx.frame = win->frame_flags && frame.width > 0 && frame.height > 0 ? frame : whole;
+	effects_place(win, &ctx);
 	ctx.has_frame = win->frame_flags && !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_FULL);
 	ctx.radius = win->frame_flags && !ctx.has_frame ? 0 : (int)win->corner_radius;
 	if (ctx.has_frame) {
@@ -2942,12 +3088,16 @@ wex_window_update_effects(struct wex_window *win)
 		win->corner_radius * (win->view->output ? win->view->output->wlr_output->scale : 1.0f) >= 4.5f &&
 		(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_OWN || !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_NO_BORDER));
 	ctx.inner = ctx.frame;
-	ctx.inner_radius = ctx.radius;
+	ctx.inner_radius = ctx.corner = ctx.radius;
 	if (ctx.border) {
-		ctx.inner = (struct wlr_box){ ctx.frame.x + 1, ctx.frame.y + 1, ctx.frame.width - 2, ctx.frame.height - 2 };
-		ctx.inner_radius--;
+		effects_inner(&ctx);
 	}
 	effects_corners(win, &ctx);
+	for (size_t i = 0; i < win->num_corner_pieces; i++) {
+		if (win->corner_pieces[i].buffer) {
+			wex_surface_piece_set_grid(win->corner_pieces[i].buffer, ctx.scale, ctx.origin_x, ctx.origin_y);
+		}
+	}
 	size_t count = ctx.count;
 
 	struct wex_effects_key key;
@@ -2968,6 +3118,9 @@ wex_window_update_effects(struct wex_window *win)
 	key.frame_flags = win->frame_flags;
 	key.frame_color = win->frame_color;
 	key.frame = ctx.frame;
+	memcpy(key.frame_off, ctx.place.off, sizeof(key.frame_off));
+	key.phase_x = fmod(ctx.origin_x * ctx.scale, 1);
+	key.phase_y = fmod(ctx.origin_y * ctx.scale, 1);
 	key.active = win->frame_flags && frame_is_active(win);
 	key.corner_slice_count = (uint32_t)count;
 	key.buffer_scale = surface->current.scale;
@@ -3075,8 +3228,9 @@ handle_wex_window_set_corner_radius(struct wl_client *client,
 
 static void
 handle_wex_window_set_frame(struct wl_client *client, struct wl_resource *resource, uint32_t flags, uint32_t color,
-		int32_t left, int32_t top, int32_t right, int32_t bottom)
+		wl_fixed_t left, wl_fixed_t top, wl_fixed_t right, wl_fixed_t bottom)
 {
+	const wl_fixed_t insets[4] = { left, top, right, bottom };
 	struct wex_window *win = wl_resource_get_user_data(resource);
 	if (!win) {
 		return;
@@ -3092,15 +3246,16 @@ handle_wex_window_set_frame(struct wl_client *client, struct wl_resource *resour
 	if (!(flags & WEX_WINDOW_V1_FRAME_FLAGS_VISIBLE)) {
 		flags = 0;
 	}
-	if (left < 0 || top < 0 || right < 0 || bottom < 0 || left > 1000 || top > 1000 || right > 1000 || bottom > 1000) {
-		return;
+	for (int i = 0; i < 4; i++) {
+		if (insets[i] < 0 || insets[i] > wl_fixed_from_int(1000)) {
+			return;
+		}
 	}
 	win->frame_flags = flags;
 	win->frame_color = color & 0xffffff;
-	win->frame_left = left;
-	win->frame_top = top;
-	win->frame_right = right;
-	win->frame_bottom = bottom;
+	for (int i = 0; i < 4; i++) {
+		win->frame_insets[i] = wl_fixed_to_double(insets[i]);
+	}
 	win->effects_valid = false;
 	wex_window_update_effects(win);
 }

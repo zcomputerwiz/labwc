@@ -41,10 +41,55 @@ struct wex_surface_piece {
 	struct wlr_surface *surface;
 	struct wlr_box crop;
 	bool has_crop, invisible;
+	double scale;             /* wex_surface_piece_set_grid() */
+	int grid_x, grid_y;
 	struct wl_listener commit;
 	struct wl_listener surface_destroy;
 	struct wl_listener node_destroy;
 };
+
+int
+wex_surface_pixels(double scale, int origin, int at)
+{
+	return round((origin + at) * scale) - round(origin * scale);
+}
+
+bool
+wex_surface_fits_scale(struct wlr_surface *surface, double scale, struct wlr_fbox *source)
+{
+	const struct wlr_surface_state *state = &surface->current;
+
+	if (scale <= 0 || state->transform != WL_OUTPUT_TRANSFORM_NORMAL) {
+		return false;
+	}
+	wlr_surface_get_buffer_source_box(surface, source);
+	return fabs(source->width - state->width * scale) <= 1 && fabs(source->height - state->height * scale) <= 1;
+}
+
+/* the place of logical coordinate AT of a surface in its buffer of SIZE pixels, when the surface is at ORIGIN of its output */
+static double
+grid_place(double scale, int origin, int at, int length, double size)
+{
+	return at >= length ? size : fmin(wex_surface_pixels(scale, origin, at), size);
+}
+
+/* the buffer's pixels that belong to BOX, if the buffer has one for each pixel of the output */
+static bool
+piece_pixels(struct wex_surface_piece *piece, struct wlr_box box, struct wlr_fbox *pixels)
+{
+	const struct wlr_surface_state *state = &piece->surface->current;
+	struct wlr_fbox source;
+
+	if (piece->scale == round(piece->scale) || !wex_surface_fits_scale(piece->surface, piece->scale, &source)) {
+		return false;
+	}
+	double x1 = grid_place(piece->scale, piece->grid_x, box.x, state->width, source.width);
+	double y1 = grid_place(piece->scale, piece->grid_y, box.y, state->height, source.height);
+	double x2 = grid_place(piece->scale, piece->grid_x, box.x + box.width, state->width, source.width);
+	double y2 = grid_place(piece->scale, piece->grid_y, box.y + box.height, state->height, source.height);
+	*pixels = (struct wlr_fbox){ source.x + x1, source.y + y1, x2 - x1, y2 - y1 };
+	return x2 > x1 && y2 > y1;
+}
 
 /* the piece's crop, clipped to the surface's current size (nothing when it has none or no area) */
 static void
@@ -61,6 +106,10 @@ piece_apply_crop(struct wex_surface_piece *piece)
 		clipped = (struct wlr_box){0};
 	}
 	wex_surface_crop_buffer(piece->buffer, surface, clipped);
+	struct wlr_fbox pixels;
+	if (clipped.width > 0 && clipped.height > 0 && piece_pixels(piece, clipped, &pixels)) {
+		wlr_scene_buffer_set_source_box(piece->buffer, &pixels);
+	}
 }
 
 static void
@@ -263,6 +312,26 @@ wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box)
 	piece->crop = box;
 	piece->has_crop = true;
 	piece_apply_crop(piece);
+}
+
+void
+wex_surface_piece_set_grid(struct wlr_scene_buffer *buffer, double scale, int x, int y)
+{
+	struct wlr_addon *addon = wlr_addon_find(&buffer->node.addons, &piece_addon_impl, &piece_addon_impl);
+	if (!addon) {
+		return;
+	}
+	struct wex_surface_piece *piece = wl_container_of(addon, piece, addon);
+	if (piece->scale == scale && piece->grid_x == x && piece->grid_y == y) {
+		return;
+	}
+	bool used = piece->scale != round(piece->scale) || scale != round(scale);
+	piece->scale = scale;
+	piece->grid_x = x;
+	piece->grid_y = y;
+	if (used) {
+		piece_apply_crop(piece);
+	}
 }
 
 void
