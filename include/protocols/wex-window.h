@@ -8,6 +8,7 @@
 #include <wayland-server-core.h>
 #include "wex-window-v1-protocol.h"
 #include "protocols/wex-surface.h"
+#include <wlr/util/box.h>
 
 struct server;
 struct view;
@@ -66,6 +67,10 @@ struct wex_effects_key {
 	int32_t height;
 	int32_t geom_x;
 	int32_t geom_y;
+	uint32_t frame_flags;
+	uint32_t frame_color;
+	struct wlr_box frame;
+	bool active;
 	int32_t mica_x;
 	int32_t mica_y;
 	int32_t mica_width;
@@ -122,6 +127,11 @@ struct wex_window {
 	int32_t effects_bottom;
 	struct wlr_scene_tree *shadow_tree;
 	struct wlr_scene_tree *backdrop_tree;
+	/* set_frame (v22): the visible frame within the window; flags 0: the whole window */
+	uint32_t frame_flags, frame_color;
+	int32_t frame_left, frame_top, frame_right, frame_bottom;
+	struct wlr_scene_tree *border_tree;
+	bool corner_frame;   /* the corner pieces are those of a visible frame (effects_frame) */
 	struct wex_effects_key effects_key;
 	bool effects_valid;
 
@@ -152,6 +162,8 @@ struct wex_window {
 };
 
 void wex_window_update_effects(struct wex_window *win);
+/* server->active_view changed: the shadow of an active window is stronger. Both may be NULL. */
+void wex_window_active_changed(struct view *old_view, struct view *new_view);
 void wex_window_drop_thumbnails(struct wex_window *win);
 /* when: the display time of a present event, NULL for the time of the commit */
 void wex_window_manager_on_output_commit(struct wex_window_manager *manager, const struct timespec *when);

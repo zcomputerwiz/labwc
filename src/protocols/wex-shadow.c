@@ -23,6 +23,7 @@ static const struct shape {
 	int radius;                  /* of the frame's corners */
 	int reach[4];
 	unsigned char first[4];      /* without boxes: the alpha beside the edge, which falls off cubically */
+	const unsigned char *side[4];   /* or all of them, outwards */
 	struct { double alpha, blur_x, blur_y, down, grow_x, grow_y; } box[3];
 } shapes[WEX_SHADOW_KINDS] = {
 	{ 8, { 48, 40, 48, MAX_REACH }, .box = {{ 0.212, 13.2, 13.8, 8.0, 3.1, 4.4 },
@@ -34,6 +35,16 @@ static const struct shape {
 	{ 8, { 48, 40, 48, MAX_REACH }, .box = {{ 0.368, 6.7, 8.0, 3.0, -0.2, -0.1 },
 		{ 0.101, 11.0, 14.6, 84.3, 12.4, -33.2 }, { 0.179, 28.0, 12.3, 20.2, -12.3, 9.6 }} },
 	{ 4, { 16, 1, 16, 26 }, .first = { 8, 2, 8, 26 } },
+#define SQUARE_SIDES .side = { \
+	(const unsigned char[]){ 42, 34, 28, 23, 19, 16, 15, 13, 11, 9, 7, 5, 4, 3, 2, 1, 1 }, \
+	(const unsigned char[]){ 39, 32, 26, 20, 16, 14, 13, 11, 9, 7, 5, 4, 3, 2, 1, 1 }, \
+	(const unsigned char[]){ 56, 48, 42, 36, 31, 28, 25, 22, 20, 17, 15, 13, 11, 9, 7, 5, 4, 3, 2, 1, 1 }, \
+	(const unsigned char[]){ 60, 52, 46, 40, 36, 32, 28, 25, 22, 20, 17, 15, 13, 11, 9, 7, 5, 4, 3, 2, 1, 1 } }
+	{ 0, { 17, 16, 21, 22 }, .first = { 42, 39, 56, 60 }, SQUARE_SIDES },
+	{ 0, { 18, 19, 17, 16 }, .first = { 30, 28, 50, 54 } },
+	{ 6, { 17, 16, 21, 22 }, .first = { 42, 39, 56, 60 }, SQUARE_SIDES },
+	{ 6, { 18, 19, 17, 16 }, .first = { 30, 28, 50, 54 } },
+#undef SQUARE_SIDES
 };
 
 /* corners: left top, right top, left bottom, right bottom; then the sides */
@@ -50,8 +61,20 @@ blurred(double x, double size, double grow, double blur)
 static double
 fall(const struct shape *shape, int side, double d)
 {
-	double left = 1 - d / shape->reach[side];
-	return d < 0 ? shape->first[side] * fmax(1 + d, 0) : left <= 0 ? 0 : shape->first[side] * left * left * left;
+	int reach = shape->reach[side], i = d;
+	double left = 1 - d / reach;
+
+	if (d < 0) {
+		return shape->first[side] * fmax(1 + d, 0);   /* under the smooth edge of the corner */
+	}
+	if (d >= reach) {
+		return 0;
+	}
+	if (!shape->side[side]) {
+		return shape->first[side] * left * left * left;
+	}
+	double a = shape->side[side][i], b = i + 1 < reach ? shape->side[side][i + 1] : 0;
+	return a + (b - a) * (d - i);
 }
 
 /* the alpha, 0 to 255, at pixel x, y of a frame of BOX_W x BOX_H */
@@ -64,10 +87,10 @@ alpha_at(const struct shape *shape, int x, int y)
 	int in_y = (y < BOX_H - 1 - y ? y : BOX_H - 1 - y) - 1;
 	int dx = round > in_x ? round - in_x : 0, dy = round > in_y ? round - in_y : 0;
 
-	if (in_x >= 0 && in_y >= 0 && dx * dx + dy * dy <= round * round) {
-		return 0;
-	}
 	if (shape->box[0].alpha != 0) {
+		if (in_x >= 0 && in_y >= 0 && dx * dx + dy * dy <= round * round) {
+			return 0;
+		}
 		double light = 1;
 		for (int i = 0; i < 3; i++) {
 			light *= 1 - shape->box[i].alpha *
@@ -133,49 +156,123 @@ no_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
 	return false;
 }
 
+static void
+show(struct wlr_scene_tree *parent, struct lab_data_buffer *buffer, struct wlr_fbox source, struct wlr_box to)
+{
+	if (!buffer || to.width <= 0 || to.height <= 0 || source.width <= 0 || source.height <= 0) {
+		return;
+	}
+	struct wlr_scene_buffer *node = wlr_scene_buffer_create(parent, &buffer->base);
+	if (!node) {
+		return;
+	}
+	node->point_accepts_input = no_input;
+	wlr_scene_buffer_set_source_box(node, &source);
+	wlr_scene_buffer_set_dest_size(node, to.width, to.height);
+	wlr_scene_buffer_set_filter_mode(node, WLR_SCALE_FILTER_BILINEAR);
+	wlr_scene_node_set_position(&node->node, to.x, to.y);
+}
+
 void
-wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int width, int height)
+wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int width, int height, double scale)
 {
 	const struct shape *shape = &shapes[kind];
-	int in = BOX_IN;
+	int in_x = round(BOX_IN / scale), in_y = in_x, one = 1, reach[4];
 
-	if (in > width / 2) in = width / 2;
-	if (in > height / 2) in = height / 2;
-	for (int i = 0; i < 8; i++) {
-		struct wlr_box from = piece(shape, i), to = from;
-		struct wlr_fbox source = { 0, 0, from.width, from.height };
-		int cut = BOX_IN - in;
-
-		/* a frame that is smaller than two corners: less of their inner part */
-		if (i < 4) {
-			to.width -= cut;
-			to.height -= cut;
-			source.width -= cut;
-			source.height -= cut;
-			if (i & 1) { source.x = cut; to.x = width - in; }
-			if (i & 2) { source.y = cut; to.y = height - in; }
-		} else if (i - 4 == LEFT || i - 4 == RIGHT) {
-			to.y = in;
-			to.height = height - 2 * in;
-			if (i - 4 == RIGHT) to.x = width - 1;
-		} else {
-			to.x = in;
-			to.width = width - 2 * in;
-			if (i - 4 == BOTTOM) to.y = height - 1;
-		}
-		if (to.width <= 0 || to.height <= 0) {
-			continue;
-		}
-		struct wlr_scene_buffer *node = wlr_scene_buffer_create(parent, &picture(kind, i)->base);
-		if (!node) {
-			continue;
-		}
-		node->point_accepts_input = no_input;
-		wlr_scene_buffer_set_source_box(node, &source);
-		wlr_scene_buffer_set_dest_size(node, to.width, to.height);
-		wlr_scene_buffer_set_filter_mode(node, WLR_SCALE_FILTER_BILINEAR);
-		wlr_scene_node_set_position(&node->node, to.x, to.y);
+	/* the pictures are for pixels, whatever the scale */
+	for (int i = 0; i < 4; i++) {
+		reach[i] = ceil(shape->reach[i] / scale);
 	}
+	if (in_x > width / 2) in_x = width / 2;
+	if (in_y > height / 2) in_y = height / 2;
+	for (int i = 0; i < 8; i++) {
+		struct wlr_box from = piece(shape, i), to;
+		struct wlr_fbox source = { 0, 0, from.width, from.height };
+
+		if (i < 4) {
+			/* a frame that is smaller than two corners: less of their inner part */
+			double cut_x = BOX_IN - fmin(in_x * scale, BOX_IN), cut_y = BOX_IN - fmin(in_y * scale, BOX_IN);
+
+			source.width -= cut_x;
+			source.height -= cut_y;
+			if (i & 1) source.x = cut_x;
+			if (i & 2) source.y = cut_y;
+			to.x = i & 1 ? width - in_x : -reach[LEFT];
+			to.y = i & 2 ? height - in_y : -reach[TOP];
+			to.width = in_x + reach[i & 1 ? RIGHT : LEFT];
+			to.height = in_y + reach[i & 2 ? BOTTOM : TOP];
+		} else if (i - 4 == LEFT || i - 4 == RIGHT) {
+			to = (struct wlr_box){ i - 4 == LEFT ? -reach[LEFT] : width - one, in_y, reach[i - 4] + one, height - 2 * in_y };
+		} else {
+			to = (struct wlr_box){ in_x, i - 4 == TOP ? -reach[TOP] : height - one, width - 2 * in_x, reach[i - 4] + one };
+		}
+		if (to.width > 0 && to.height > 0) {
+			show(parent, picture(kind, i), source, to);
+		}
+	}
+}
+
+/* how much of the pixel cx, cy is within a circle of radius r whose middle is mid pixels right of and below the origin */
+static double
+coverage(int mid, int r, int cx, int cy)
+{
+	int hits = 0;
+
+	for (int i = 0; i < 8; i++) {
+		for (int j = 0; j < 8; j++) {
+			double dx = mid - cx - (i + 0.5) / 8, dy = mid - cy - (j + 0.5) / 8;
+			hits += dx * dx + dy * dy <= (double)r * r;
+		}
+	}
+	return hits / 64.0;
+}
+
+static uint32_t
+premultiplied(uint32_t argb, double part)
+{
+	double alpha = (argb >> 24) * part;
+	uint32_t color = (uint32_t)(alpha + 0.5) << 24;
+
+	for (int shift = 0; shift < 24; shift += 8) {
+		color |= (uint32_t)((argb >> shift & 0xff) * alpha / 255 + 0.5) << shift;
+	}
+	return color;
+}
+
+void
+wex_border_create(struct wlr_scene_tree *parent, uint32_t argb, int width, int height, int radius, bool sides)
+{
+	if (!(argb >> 24) || radius <= 0 || width < 2 * radius || height < 2 * radius) {
+		return;
+	}
+	/* one corner in each quarter, and in the middle a pixel for the sides */
+	int size = 2 * radius + 1;
+	struct lab_data_buffer *buffer = buffer_create_cairo(size, size, 1);
+	if (!buffer) {
+		return;
+	}
+	cairo_surface_flush(buffer->surface);
+	for (int y = 0; y < size; y++) {
+		uint32_t *line = (uint32_t *)((char *)buffer->data + y * buffer->stride);
+		for (int x = 0; x < size; x++) {
+			int cx = x < radius ? x : size - 1 - x, cy = y < radius ? y : size - 1 - y;
+			line[x] = premultiplied(argb, x == radius || y == radius ? 1 :
+				coverage(radius, radius, cx, cy) - coverage(radius, radius - 1, cx, cy));
+		}
+	}
+	cairo_surface_mark_dirty(buffer->surface);
+	for (int i = 0; i < 4; i++) {
+		struct wlr_fbox source = { i & 1 ? radius + 1 : 0, i & 2 ? radius + 1 : 0, radius, radius };
+		show(parent, buffer, source, (struct wlr_box){ i & 1 ? width - radius : 0, i & 2 ? height - radius : 0, radius, radius });
+	}
+	if (sides) {
+		struct wlr_fbox middle = { radius, radius, 1, 1 };
+		show(parent, buffer, middle, (struct wlr_box){ radius, 0, width - 2 * radius, 1 });
+		show(parent, buffer, middle, (struct wlr_box){ radius, height - 1, width - 2 * radius, 1 });
+		show(parent, buffer, middle, (struct wlr_box){ 0, radius, 1, height - 2 * radius });
+		show(parent, buffer, middle, (struct wlr_box){ width - 1, radius, 1, height - 2 * radius });
+	}
+	wlr_buffer_drop(&buffer->base);   /* the nodes hold it */
 }
 
 void
