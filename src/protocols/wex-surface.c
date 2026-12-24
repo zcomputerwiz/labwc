@@ -40,7 +40,7 @@ struct wex_surface_piece {
 	struct wlr_scene_buffer *buffer;
 	struct wlr_surface *surface;
 	struct wlr_box crop;
-	bool has_crop;
+	bool has_crop, invisible;
 	struct wl_listener commit;
 	struct wl_listener surface_destroy;
 	struct wl_listener node_destroy;
@@ -263,6 +263,28 @@ wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box)
 	piece->crop = box;
 	piece->has_crop = true;
 	piece_apply_crop(piece);
+}
+
+void
+wex_surface_piece_set_invisible(struct wlr_scene_buffer *buffer)
+{
+	struct wlr_addon *addon = wlr_addon_find(&buffer->node.addons, &piece_addon_impl, &piece_addon_impl);
+	if (addon) {
+		struct wex_surface_piece *piece = wl_container_of(addon, piece, addon);
+		piece->invisible = true;
+		wlr_scene_buffer_set_opacity(buffer, 0.0f);
+	}
+}
+
+bool
+wex_surface_piece_is_invisible(struct wlr_scene_buffer *buffer)
+{
+	struct wlr_addon *addon = wlr_addon_find(&buffer->node.addons, &piece_addon_impl, &piece_addon_impl);
+	if (!addon) {
+		return false;
+	}
+	struct wex_surface_piece *piece = wl_container_of(addon, piece, addon);
+	return piece->invisible;
 }
 
 struct wlr_surface *

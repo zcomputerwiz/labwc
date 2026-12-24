@@ -137,7 +137,7 @@ update_scene_buffer_alpha(struct wlr_scene_buffer *buffer, int sx, int sy, void 
 {
 	(void)sx; (void)sy; (void)data;
 	struct wlr_surface *alpha_surface = wex_surface_from_buffer(buffer);
-	if (!alpha_surface) {
+	if (!alpha_surface || wex_surface_piece_is_invisible(buffer)) {
 		return;
 	}
 	const struct wlr_alpha_modifier_surface_v1_state *state =

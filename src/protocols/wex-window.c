@@ -11,6 +11,7 @@
 #include <sys/un.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/render/pass.h>
+#include "common/macros.h"
 #include "wex-scene.h"
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
@@ -2362,22 +2363,13 @@ window_restack_decorations(struct wex_window *win)
 	if (win->border_tree) {
 		wlr_scene_node_place_above(&win->border_tree->node, content);
 	}
-	if (win->backdrop_tree) {
-		wlr_scene_node_place_below(&win->backdrop_tree->node, content);
-	}
-	if (win->shadow_tree) {
-		if (win->backdrop_tree) {
-			wlr_scene_node_place_below(&win->shadow_tree->node, &win->backdrop_tree->node);
-		} else if (win->corner_tree) {
-			wlr_scene_node_place_below(&win->shadow_tree->node, &win->corner_tree->node);
-		} else {
-			wlr_scene_node_place_below(&win->shadow_tree->node, content);
-		}
-	}
-	if (win->corner_tree) {
-		wlr_scene_node_place_below(&win->corner_tree->node, content);
-		if (win->backdrop_tree) {
-			wlr_scene_node_place_above(&win->corner_tree->node, &win->backdrop_tree->node);
+	/* from the top: a new tree is above content_tree until it has been placed */
+	struct wlr_scene_tree *below[] = { win->corner_tree, win->backdrop_tree, win->shadow_tree };
+	struct wlr_scene_node *upper = content;
+	for (size_t i = 0; i < ARRAY_SIZE(below); i++) {
+		if (below[i]) {
+			wlr_scene_node_place_below(&below[i]->node, upper);
+			upper = &below[i]->node;
 		}
 	}
 }
@@ -2471,7 +2463,7 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 			node_descriptor_create(&piece->node, LAB_NODE_DESC_VIEW, win->view);
 			piece->point_accepts_input = i + 1 < count ? frame_piece_accepts_input : corner_piece_accepts_input;
 			if (i + 1 == count) {
-				wlr_scene_buffer_set_opacity(piece, 0.0f);
+				wex_surface_piece_set_invisible(piece);
 			}
 		}
 	}
@@ -2879,9 +2871,7 @@ effects_shadow(struct wex_window *win, struct effects_ctx *ctx)
 		}
 	}
 
-	/* 3b. The shadow of a CS_DROPSHADOW class, drawn as the X11 compositor draws it (wexhost compose.c, paint_shadow):
-	 * six nested translucent black rectangles, from the window's own corner, 8 px wider and taller than the window,
-	 * the outermost faintest. Only the strip right of and below the window shows (the window covers the rest). */
+	/* 3b. The shadow of a CS_DROPSHADOW class, right of and below the window */
 	if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_CLASS_SHADOW) && has_buffer) {
 		if (!win->shadow_tree) {
 			win->shadow_tree = wlr_scene_tree_create(win->view->scene_tree);
@@ -2889,15 +2879,9 @@ effects_shadow(struct wex_window *win, struct effects_ctx *ctx)
 				wlr_scene_node_set_position(&win->shadow_tree->node, -geometry.x, -geometry.y);
 			}
 		}
-		for (int i = 0; win->shadow_tree && i < 6; i++) {
-			int sw = width + 8 - 2 * i;
-			int sh = height + 8 - 2 * i;
-			if (sw <= 0 || sh <= 0) {
-				break;
-			}
-			/* the X11 layers' alpha, (600 + 650 i) / 65535 each, composed over each other */
-			float layer_color[4] = { 0.f, 0.f, 0.f, (600 + 650 * i) / 65535.f };
-			shadow_layer_outside(win->shadow_tree, layer_color, i, i, sw, sh, width, height);
+		if (win->shadow_tree) {
+			wex_shadow_create(win->shadow_tree, WEX_SHADOW_CLASS, width, height,
+				win->view->output ? win->view->output->wlr_output->scale : 1.0);
 		}
 	}
 }

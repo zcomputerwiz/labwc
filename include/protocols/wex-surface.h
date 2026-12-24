@@ -45,6 +45,11 @@ struct wlr_surface *wex_surface_from_buffer(struct wlr_scene_buffer *buffer);
  */
 void wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box);
 
+/* A piece that only takes input and says which outputs the surface is on: opacity 0, which the surface's own opacity (alpha
+ * modifier) does not change. */
+void wex_surface_piece_set_invisible(struct wlr_scene_buffer *buffer);
+bool wex_surface_piece_is_invisible(struct wlr_scene_buffer *buffer);
+
 /*
  * A voter makes one scene buffer SOURCE speak for a surface TARGET on outputs and scale, as a scene surface does for its own
  * surface (wlroots tells a scene surface the outputs it is on and, from the output it overlaps most, its preferred scale).
