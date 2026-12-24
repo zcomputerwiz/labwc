@@ -138,6 +138,10 @@ interactive_begin(struct view *view, enum input_mode mode, uint32_t edges)
 
 	seat_focus_override_begin(seat, mode, cursor_shape);
 
+	if (mode == LAB_INPUT_STATE_RESIZE && view->impl->set_resizing) {
+		view->impl->set_resizing(view, true);
+	}
+
 	/*
 	 * Un-tile maximized/tiled view immediately if <unSnapThreshold> is
 	 * zero. Otherwise, un-tile it later in cursor motion handler.
@@ -282,6 +286,10 @@ interactive_cancel(struct view *view)
 	overlay_hide(&view->server->seat);
 
 	resize_indicator_hide(view);
+
+	if (view->impl->set_resizing) {
+		view->impl->set_resizing(view, false);
+	}
 
 	view->server->grabbed_view = NULL;
 
