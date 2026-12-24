@@ -287,7 +287,8 @@ interactive_cancel(struct view *view)
 
 	resize_indicator_hide(view);
 
-	if (view->impl->set_resizing) {
+	if (view->server->input_mode == LAB_INPUT_STATE_RESIZE
+			&& view->impl->set_resizing) {
 		view->impl->set_resizing(view, false);
 	}
 
