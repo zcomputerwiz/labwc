@@ -70,6 +70,8 @@ struct wex_effects_key {
 	uint32_t frame_flags;
 	uint32_t frame_color;
 	struct wlr_box frame;
+	int32_t frame_off[4];
+	float phase_x, phase_y;    /* how the pieces' ends are rounded to pixels depends on the place */
 	bool active;
 	int32_t mica_x;
 	int32_t mica_y;
@@ -129,7 +131,7 @@ struct wex_window {
 	struct wlr_scene_tree *backdrop_tree;
 	/* set_frame (v22): the visible frame within the window; flags 0: the whole window */
 	uint32_t frame_flags, frame_color;
-	int32_t frame_left, frame_top, frame_right, frame_bottom;
+	double frame_insets[4];    /* left, top, right, bottom */
 	struct wlr_scene_tree *border_tree;
 	bool corner_frame;   /* the corner pieces are those of a visible frame (effects_frame) */
 	struct wex_effects_key effects_key;
@@ -164,6 +166,8 @@ struct wex_window {
 void wex_window_update_effects(struct wex_window *win);
 /* server->active_view changed: the shadow of an active window is stronger. Both may be NULL. */
 void wex_window_active_changed(struct view *old_view, struct view *new_view);
+/* the view has another place: its pieces are fitted to the output's pixels again */
+void wex_window_view_moved(struct view *view);
 void wex_window_drop_thumbnails(struct wex_window *win);
 /* when: the display time of a present event, NULL for the time of the commit */
 void wex_window_manager_on_output_commit(struct wex_window_manager *manager, const struct timespec *when);

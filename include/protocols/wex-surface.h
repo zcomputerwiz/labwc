@@ -45,6 +45,19 @@ struct wlr_surface *wex_surface_from_buffer(struct wlr_scene_buffer *buffer);
  */
 void wex_surface_piece_set_crop(struct wlr_scene_buffer *buffer, struct wlr_box box);
 
+/*
+ * Where the surface is on its output, for a fractional SCALE: X, Y are the surface's origin in the output's logical pixels.
+ * wlroots rounds the ends of a piece to whole pixels of the output; with this the piece shows just the pixels of the buffer
+ * that belong there, instead of all of its box stretched to fit, which blurs it. SCALE 0: not known. Set it again after a move.
+ */
+void wex_surface_piece_set_grid(struct wlr_scene_buffer *buffer, double scale, int x, int y);
+
+/* the output pixels between the logical coordinates ORIGIN and ORIGIN + AT of an output, as wlroots rounds them */
+int wex_surface_pixels(double scale, int origin, int at);
+
+/* whether the surface's buffer has one pixel for each of an output with this scale, and its size then */
+bool wex_surface_fits_scale(struct wlr_surface *surface, double scale, struct wlr_fbox *source);
+
 /* A piece that only takes input and says which outputs the surface is on: opacity 0, which the surface's own opacity (alpha
  * modifier) does not change. */
 void wex_surface_piece_set_invisible(struct wlr_scene_buffer *buffer);

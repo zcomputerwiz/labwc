@@ -711,8 +711,8 @@
       </description>
       <arg name="flags" type="uint" enum="frame_flags"/>
       <arg name="color" type="uint" summary="0xRRGGBB, with the flag border_color"/>
-      <arg name="left" type="int"/><arg name="top" type="int"/>
-      <arg name="right" type="int"/><arg name="bottom" type="int"/>
+      <arg name="left" type="fixed"/><arg name="top" type="fixed"/>
+      <arg name="right" type="fixed"/><arg name="bottom" type="fixed"/>
     </request>
   </interface>
   <interface name="wex_foreign_window_v1" version="20">

@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include "buffer.h"
+#include "protocols/wex-surface.h"
 #include "wex-scene.h"
 #include "wex-shadow.h"
 
@@ -16,6 +17,7 @@
 #define BOX_W 386
 #define BOX_H 233
 #define BOX_IN 12   /* the corner's part of a side */
+#define MARGIN 8    /* around each picture */
 
 enum { LEFT, TOP, RIGHT, BOTTOM };
 
@@ -142,8 +144,9 @@ piece(const struct shape *shape, int i)
 	return (struct wlr_box){ x1, y1, x2 - x1, y2 - y1 };
 }
 
-/* The picture of piece i, with a pixel more on each side: Pixman's bilinear filter can round to just beyond the end of the
- * source box, and beyond the picture it finds nothing, which was a light line in the shadow. */
+/* The picture of piece i, with some pixels more on each side. A piece in logical pixels can be a little larger than the
+ * picture, and begin elsewhere. Also, Pixman's bilinear filter can round to just beyond the end of the source box, and beyond
+ * the picture it finds nothing, which was a light line in the shadow. */
 static struct lab_data_buffer *
 picture(enum wex_shadow_kind kind, int i)
 {
@@ -152,7 +155,7 @@ picture(enum wex_shadow_kind kind, int i)
 	}
 	const struct shape *shape = &shapes[kind];
 	struct wlr_box box = piece(shape, i);
-	box = (struct wlr_box){ box.x - 1, box.y - 1, box.width + 2, box.height + 2 };
+	box = (struct wlr_box){ box.x - MARGIN, box.y - MARGIN, box.width + 2 * MARGIN, box.height + 2 * MARGIN };
 	struct lab_data_buffer *buffer = buffer_create_cairo(box.width, box.height, 1);
 
 	cairo_surface_flush(buffer->surface);
@@ -190,9 +193,11 @@ show(struct wlr_scene_tree *parent, struct lab_data_buffer *buffer, struct wlr_f
 }
 
 void
-wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int width, int height, double scale)
+wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, const struct wex_frame_place *place)
 {
 	const struct shape *shape = &shapes[kind];
+	const int width = place->width, height = place->height, *off = place->off;
+	const double scale = place->scale;
 	int in_x = round(BOX_IN / scale), in_y = in_x, one = 1, reach[4];
 
 	/* the pictures are for pixels, whatever the scale */
@@ -203,32 +208,38 @@ wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int 
 	if (in_y > height / 2) in_y = height / 2;
 	for (int i = 0; i < 8; i++) {
 		struct wlr_box from = piece(shape, i), to;
-		struct wlr_fbox source = { 0, 0, from.width, from.height };
+		/* the pixel of the picture where the frame's edge is */
+		int side_x = i < 4 ? (i & 1 ? RIGHT : LEFT) : i - 4, side_y = i < 4 ? (i & 2 ? BOTTOM : TOP) : i - 4;
+		double left = MARGIN + shape->reach[LEFT] - reach[LEFT] * scale - off[LEFT];
+		double top = MARGIN + shape->reach[TOP] - reach[TOP] * scale - off[TOP];
+		double right = MARGIN + (i < 4 ? BOX_IN - in_x * scale : 1 - one * scale) + off[RIGHT];
+		double bottom = MARGIN + (i < 4 ? BOX_IN - in_y * scale : 1 - one * scale) + off[BOTTOM];
+		struct wlr_fbox source;
 
 		if (i < 4) {
-			/* a frame that is smaller than two corners: less of their inner part */
-			double cut_x = BOX_IN - fmin(in_x * scale, BOX_IN), cut_y = BOX_IN - fmin(in_y * scale, BOX_IN);
-
-			source.width -= cut_x;
-			source.height -= cut_y;
-			if (i & 1) source.x = cut_x;
-			if (i & 2) source.y = cut_y;
 			to.x = i & 1 ? width - in_x : -reach[LEFT];
 			to.y = i & 2 ? height - in_y : -reach[TOP];
-			to.width = in_x + reach[i & 1 ? RIGHT : LEFT];
-			to.height = in_y + reach[i & 2 ? BOTTOM : TOP];
-		} else if (i - 4 == LEFT || i - 4 == RIGHT) {
-			to = (struct wlr_box){ i - 4 == LEFT ? -reach[LEFT] : width - one, in_y, reach[i - 4] + one, height - 2 * in_y };
-			/* stretched: from the middle of the first pixel to that of the last */
-			source.y = 0.5;
-			source.height -= 1;
+			to.width = in_x + reach[side_x];
+			to.height = in_y + reach[side_y];
+		} else if (side_x == LEFT || side_x == RIGHT) {
+			to = (struct wlr_box){ side_x == LEFT ? -reach[LEFT] : width - one, in_y, reach[side_x] + one, height - 2 * in_y };
 		} else {
-			to = (struct wlr_box){ in_x, i - 4 == TOP ? -reach[TOP] : height - one, width - 2 * in_x, reach[i - 4] + one };
-			source.x = 0.5;
-			source.width -= 1;
+			to = (struct wlr_box){ in_x, side_y == TOP ? -reach[TOP] : height - one, width - 2 * in_x, reach[side_y] + one };
 		}
-		source.x += 1;   /* the pixel around the picture */
-		source.y += 1;
+		source = (struct wlr_fbox){ side_x == LEFT ? left : right, side_y == TOP ? top : bottom, to.width * scale, to.height * scale };
+		/* stretched: from the middle of the first pixel to that of the last */
+		if (i >= 4 && (side_x == LEFT || side_x == RIGHT)) {
+			source.y = MARGIN + 0.5;
+			source.height = from.height - 1;
+		} else if (i >= 4) {
+			source.x = MARGIN + 0.5;
+			source.width = from.width - 1;
+		}
+		/* a scale so large that its pixels are larger than the margin */
+		if (source.x < 0) source.x = 0;
+		if (source.y < 0) source.y = 0;
+		if (source.width > from.width + 2 * MARGIN - source.x) source.width = from.width + 2 * MARGIN - source.x;
+		if (source.height > from.height + 2 * MARGIN - source.y) source.height = from.height + 2 * MARGIN - source.y;
 		if (to.width > 0 && to.height > 0) {
 			show(parent, picture(kind, i), source, to);
 		}
@@ -237,14 +248,14 @@ wex_shadow_create(struct wlr_scene_tree *parent, enum wex_shadow_kind kind, int 
 
 /* how much of the pixel cx, cy is within a circle of radius r whose middle is mid pixels right of and below the origin */
 static double
-coverage(int mid, int r, int cx, int cy)
+coverage(double mid, double r, int cx, int cy)
 {
 	int hits = 0;
 
 	for (int i = 0; i < 8; i++) {
 		for (int j = 0; j < 8; j++) {
 			double dx = mid - cx - (i + 0.5) / 8, dy = mid - cy - (j + 0.5) / 8;
-			hits += dx * dx + dy * dy <= (double)r * r;
+			hits += dx * dx + dy * dy <= r * r;
 		}
 	}
 	return hits / 64.0;
@@ -262,40 +273,98 @@ premultiplied(uint32_t argb, double part)
 	return color;
 }
 
-void
-wex_border_create(struct wlr_scene_tree *parent, uint32_t argb, int width, int height, int radius, bool sides)
+static bool
+covered(const struct wex_border_content *content, const struct wex_frame_place *place, int x, int y)
 {
-	if (!(argb >> 24) || radius <= 0 || width < 2 * radius || height < 2 * radius) {
-		return;
-	}
-	/* one corner in each quarter, and in the middle a pixel for the sides */
-	int size = 2 * radius + 1;
-	struct lab_data_buffer *buffer = buffer_create_cairo(size, size, 1);
-	if (!buffer) {
-		return;
-	}
-	cairo_surface_flush(buffer->surface);
-	for (int y = 0; y < size; y++) {
-		uint32_t *line = (uint32_t *)((char *)buffer->data + y * buffer->stride);
-		for (int x = 0; x < size; x++) {
-			int cx = x < radius ? x : size - 1 - x, cy = y < radius ? y : size - 1 - y;
-			line[x] = premultiplied(argb, x == radius || y == radius ? 1 :
-				coverage(radius, radius, cx, cy) - coverage(radius, radius - 1, cx, cy));
+	for (size_t i = 0; i < content->count; i++) {
+		const struct wlr_box *box = &content->boxes[i];
+		if (x >= wex_surface_pixels(place->scale, place->origin_x, box->x) &&
+				x < wex_surface_pixels(place->scale, place->origin_x, box->x + box->width) &&
+				y >= wex_surface_pixels(place->scale, place->origin_y, box->y) &&
+				y < wex_surface_pixels(place->scale, place->origin_y, box->y + box->height)) {
+			return true;
 		}
 	}
-	cairo_surface_mark_dirty(buffer->surface);
-	for (int i = 0; i < 4; i++) {
-		struct wlr_fbox source = { i & 1 ? radius + 1 : 0, i & 2 ? radius + 1 : 0, radius, radius };
-		show(parent, buffer, source, (struct wlr_box){ i & 1 ? width - radius : 0, i & 2 ? height - radius : 0, radius, radius });
+	return false;
+}
+
+void
+wex_border_create(struct wlr_scene_tree *parent, uint32_t argb, const struct wex_frame_place *place, double radius,
+		int corner, bool sides, const struct wex_border_content *content)
+{
+	const double scale = place->scale;
+	const int length[2] = { place->width, place->height }, origin[2] = { place->origin_x, place->origin_y };
+
+	if (!(argb >> 24) || radius <= 0 || corner <= 0 || length[0] < 2 * corner || length[1] < 2 * corner) {
+		return;
 	}
-	if (sides) {
-		struct wlr_fbox middle = { radius, radius, 1, 1 };
-		show(parent, buffer, middle, (struct wlr_box){ radius, 0, width - 2 * radius, 1 });
-		show(parent, buffer, middle, (struct wlr_box){ radius, height - 1, width - 2 * radius, 1 });
-		show(parent, buffer, middle, (struct wlr_box){ 0, radius, 1, height - 2 * radius });
-		show(parent, buffer, middle, (struct wlr_box){ width - 1, radius, 1, height - 2 * radius });
+	for (int i = 0; i < (sides ? 8 : 4); i++) {
+		/* in both directions: which end of the frame, or 2 for a side's length; the piece; its first pixel, counted from the
+		 * frame's edge inwards, and the next one's direction */
+		int end[2] = { i < 4 ? i & 1 : i < 6 ? 2 : i & 1, i < 4 ? i >> 1 : i < 6 ? i & 1 : 2 };
+		int at[2], size[2], pixels[2], first[2], step[2], begin[2] = {0};
+
+		for (int d = 0; d < 2; d++) {
+			int edge = end[d] == 1 ? wex_surface_pixels(scale, origin[d], length[d]) - 1 - place->off[RIGHT + d] : place->off[LEFT + d];
+
+			if (end[d] == 2) {
+				at[d] = corner;
+				size[d] = length[d] - 2 * corner;
+				pixels[d] = 3;   /* stretched from the middle one */
+				first[d] = step[d] = 0;
+				continue;
+			}
+			size[d] = corner;
+			if (i >= 4) {
+				/* deep enough for the line */
+				for (size[d] = 1; size[d] < corner; size[d]++) {
+					if (end[d] ? wex_surface_pixels(scale, origin[d], length[d] - size[d]) <= edge :
+							wex_surface_pixels(scale, origin[d], size[d]) > edge) {
+						break;
+					}
+				}
+			}
+			at[d] = end[d] ? length[d] - size[d] : 0;
+			begin[d] = wex_surface_pixels(scale, origin[d], at[d]);
+			pixels[d] = wex_surface_pixels(scale, origin[d], at[d] + size[d]) - begin[d];
+			step[d] = end[d] ? -1 : 1;
+			first[d] = end[d] ? edge - begin[d] : begin[d] - edge;
+		}
+		if (size[0] <= 0 || size[1] <= 0 || pixels[0] <= 0 || pixels[1] <= 0) {
+			continue;
+		}
+		struct lab_data_buffer *buffer = buffer_create_cairo(pixels[0], pixels[1], 1);
+		if (!buffer) {
+			return;
+		}
+		cairo_surface_flush(buffer->surface);
+		for (int y = 0; y < pixels[1]; y++) {
+			uint32_t *line = (uint32_t *)((char *)buffer->data + y * buffer->stride);
+			for (int x = 0; x < pixels[0]; x++) {
+				int cx = first[0] + x * step[0], cy = first[1] + y * step[1];
+				double part;
+
+				if (cx < 0 || cy < 0) {
+					part = 0;
+				} else if (i >= 4) {
+					part = (end[0] == 2 ? cy : cx) == 0;
+				} else if (cx < radius && cy < radius) {
+					part = coverage(radius, radius, cx, cy) - coverage(radius, radius - 1, cx, cy);
+				} else {
+					part = !cx || !cy;
+				}
+				line[x] = premultiplied(argb, part);
+				if (content && i < 4 && cx > 0 && cy > 0 && !covered(content, place, begin[0] + x, begin[1] + y)) {
+					line[x] += premultiplied(content->argb,
+						cx < radius && cy < radius ? coverage(radius, radius - 1, cx, cy) : 1);
+				}
+			}
+		}
+		cairo_surface_mark_dirty(buffer->surface);
+		struct wlr_fbox source = { end[0] == 2, end[1] == 2, end[0] == 2 ? 1 : pixels[0], end[1] == 2 ? 1 : pixels[1] };
+		show(parent, buffer, source, (struct wlr_box){ at[0], at[1], size[0], size[1] });
+		wlr_buffer_drop(&buffer->base);   /* the node holds it */
 	}
-	wlr_buffer_drop(&buffer->base);   /* the nodes hold it */
 }
 
 void
