@@ -18,6 +18,7 @@
 #include "input/keyboard.h"
 #include "input/key-state.h"
 #include "labwc.h"
+#include "protocols/wex-window.h"
 #include "view.h"
 
 static void
@@ -551,7 +552,9 @@ focus_change_notify(struct wl_listener *listener, void *data)
 			view_set_activated(view, true);
 			tablet_pad_enter_surface(seat, surface);
 		}
+		struct view *old_view = server->active_view;
 		server->active_view = view;
+		wex_window_active_changed(old_view, view);
 	}
 }
 

@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="21">
+  <interface name="wex_window_manager_v1" version="22">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -362,7 +362,7 @@
     </request>
   </interface>
 
-  <interface name="wex_window_v1" version="21">
+  <interface name="wex_window_v1" version="22">
     <description summary="window controls interface">
       Provides operations for stacking, layering, shell edge reservation,
       and direct activation. Its version is the manager's (get_window), as
@@ -685,6 +685,34 @@
       </description>
       <arg name="output" type="object" interface="wl_output"/>
       <arg name="topmost" type="uint" summary="1 topmost on this output, 0 not"/>
+    </request>
+
+    <enum name="frame_flags" bitfield="true" since="22">
+      <entry name="visible" value="1" summary="the insets are valid: the window has such a frame"/>
+      <entry name="aero" value="2" summary="an Aero frame"/>
+      <entry name="dark" value="4" summary="dark mode, whose shadow is stronger"/>
+      <entry name="no_border" value="8" summary="no border"/>
+      <entry name="border_color" value="16" summary="the border has the color given, opaque"/>
+      <entry name="full" value="32" summary="maximized or full screen: no shadow, border or round corners"/>
+      <entry name="own" value="64" summary="the window draws no border: the compositor draws all of it"/>
+    </enum>
+
+    <request name="set_frame" since="22">
+      <description summary="the visible frame within the window">
+        A window whose frame the desktop composition draws has invisible bands
+        for resizing around the frame that is seen. The insets are the width of
+        these bands, in the surface's logical coordinates. The corners set with
+        set_corner_radius or the manager's set_effects, the shadow flag and the
+        backdrop then apply to the visible frame, and the shadow is the one of the
+        kind of frame, for the active window and for others. Input is not changed:
+        the bands belong to the window. Without the flag visible, everything
+        applies to the whole window, as before this request. Only the owner of the
+        surface may send it; insets that leave nothing are ignored.
+      </description>
+      <arg name="flags" type="uint" enum="frame_flags"/>
+      <arg name="color" type="uint" summary="0xRRGGBB, with the flag border_color"/>
+      <arg name="left" type="int"/><arg name="top" type="int"/>
+      <arg name="right" type="int"/><arg name="bottom" type="int"/>
     </request>
   </interface>
   <interface name="wex_foreign_window_v1" version="20">

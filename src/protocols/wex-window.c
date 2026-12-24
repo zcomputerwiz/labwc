@@ -21,6 +21,7 @@
 #include <wlr/util/log.h>
 #include "protocols/wex-surface.h"
 #include "protocols/wex-window.h"
+#include "wex-shadow.h"
 #include "protocols/xx-zones.h"
 #include "wex-window-v1-protocol.h"
 #include "input/key-state.h"
@@ -1034,7 +1035,9 @@ handle_wex_window_activate(struct wl_client *client,
 	}
 
 	desktop_focus_view_forced(win->view, /*raise*/ true);
+	struct view *old_view = win->manager->server->active_view;
 	win->manager->server->active_view = win->view;
+	wex_window_active_changed(old_view, win->view);
 }
 
 static struct wex_window *
@@ -2094,6 +2097,7 @@ drop_corner_pieces(struct wex_window *win)
 		win->corner_pieces = NULL;
 	}
 	win->num_corner_pieces = 0;
+	win->corner_frame = false;
 	scene_tree_destroy_and_null(&win->corner_tree);
 	/* Re-enable the original unclipped root buffer node that was disabled
 	 * when the corner slices were created. */
@@ -2119,6 +2123,7 @@ drop_effects(struct wex_window *win)
 {
 	scene_tree_destroy_and_null(&win->backdrop_tree);
 	scene_tree_destroy_and_null(&win->shadow_tree);
+	scene_tree_destroy_and_null(&win->border_tree);
 	win->effects_valid = false;
 }
 
@@ -2345,7 +2350,7 @@ apply_backdrop_material(struct wex_window *win, struct wlr_scene_rect *rect)
 #endif
 
 /* Stacking order below content_tree:
- * shadow_tree -> backdrop_tree -> corner_tree -> content_tree
+ * shadow_tree -> backdrop_tree -> corner_tree -> content_tree, and border_tree above it
  */
 static void
 window_restack_decorations(struct wex_window *win)
@@ -2354,6 +2359,9 @@ window_restack_decorations(struct wex_window *win)
 		return;
 	}
 	struct wlr_scene_node *content = &win->view->content_tree->node;
+	if (win->border_tree) {
+		wlr_scene_node_place_above(&win->border_tree->node, content);
+	}
 	if (win->backdrop_tree) {
 		wlr_scene_node_place_below(&win->backdrop_tree->node, content);
 	}
@@ -2382,7 +2390,15 @@ struct effects_ctx {
 	int width, height;
 	bool has_buffer;
 	struct wlr_box geometry;
-	struct wlr_box slices[65];
+	/* what the corners, the shadow and the backdrop apply to: the window, or its visible frame (set_frame) */
+	struct wlr_box frame;
+	bool has_frame;      /* set_frame, and not maximized */
+	int radius;
+	/* the frame's border is one pixel wide and translucent: the content begins within it, with its own corners */
+	bool border;
+	struct wlr_box inner;
+	int inner_radius;
+	struct wlr_box slices[70];
 	size_t count;
 #if HAVE_SCENEFX
 	struct server *server;
@@ -2391,10 +2407,115 @@ struct effects_ctx {
 #endif
 };
 
+static bool
+frame_piece_accepts_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
+{
+	return false;
+}
+
+/* The corners of a visible frame: the parts of the window that are seen, and above them the whole window, invisible, which
+ * takes the input (also in the bands around the frame) and speaks for the surface on outputs and scale. */
+static void
+effects_frame(struct wex_window *win, struct effects_ctx *ctx)
+{
+	struct wlr_box *slices = ctx->slices, f = ctx->frame;
+	size_t count = 0;
+	int r = ctx->radius;
+	bool scenefx = false;
+
+#if HAVE_SCENEFX
+	scenefx = ctx->scenefx_active;
+#endif
+	if (scenefx) {
+		slices[count++] = (struct wlr_box){ 0, 0, ctx->inner.width, ctx->inner.height };
+	} else {
+		count = compute_corner_slices(ctx->inner.width, ctx->inner.height, ctx->inner_radius, slices);
+	}
+	for (size_t i = 0; i < count; i++) {
+		slices[i].x += ctx->inner.x;
+		slices[i].y += ctx->inner.y;
+	}
+	ctx->count = count;   /* the backdrop is below these */
+	if (ctx->border && !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_OWN)) {
+		slices[count++] = (struct wlr_box){ f.x + r, f.y, f.width - 2 * r, 1 };
+		slices[count++] = (struct wlr_box){ f.x + r, f.y + f.height - 1, f.width - 2 * r, 1 };
+		slices[count++] = (struct wlr_box){ f.x, f.y + r, 1, f.height - 2 * r };
+		slices[count++] = (struct wlr_box){ f.x + f.width - 1, f.y + r, 1, f.height - 2 * r };
+	}
+	slices[count++] = (struct wlr_box){ 0, 0, ctx->width, ctx->height };
+
+	bool root_was_enabled = ctx->root->node.enabled;
+	if (!win->corner_tree || !win->corner_frame || win->num_corner_pieces != count) {
+		drop_corner_pieces(win);
+		win->effects_valid = false;
+		win->corner_tree = wlr_scene_tree_create(win->view->scene_tree);
+		win->corner_pieces = win->corner_tree ? calloc(count, sizeof(*win->corner_pieces)) : NULL;
+		if (!win->corner_pieces) {
+			drop_corner_pieces(win);
+			ctx->count = 0;
+			return;
+		}
+		win->corner_frame = true;
+		win->num_corner_pieces = count;
+		for (size_t i = 0; i < count; i++) {
+			struct wlr_scene_buffer *piece = wex_surface_piece_create(win->corner_tree, ctx->surface);
+			if (!piece) {
+				drop_corner_pieces(win);
+				ctx->count = 0;
+				return;
+			}
+			win->corner_pieces[i].buffer = piece;
+			win->corner_pieces[i].win = win;
+			win->corner_pieces[i].destroy.notify = corner_piece_destroyed;
+			wl_signal_add(&piece->node.events.destroy, &win->corner_pieces[i].destroy);
+			node_descriptor_create(&piece->node, LAB_NODE_DESC_VIEW, win->view);
+			piece->point_accepts_input = i + 1 < count ? frame_piece_accepts_input : corner_piece_accepts_input;
+			if (i + 1 == count) {
+				wlr_scene_buffer_set_opacity(piece, 0.0f);
+			}
+		}
+	}
+	scene_node_set_enabled(&ctx->root->node, false);
+	wlr_scene_node_set_position(&win->corner_tree->node, -ctx->geometry.x, -ctx->geometry.y);
+	for (size_t i = 0; i < count; i++) {
+		win->corner_pieces[i].box = slices[i];
+		if (win->corner_pieces[i].buffer) {
+			wex_surface_piece_set_crop(win->corner_pieces[i].buffer, slices[i]);
+		}
+	}
+#if HAVE_SCENEFX
+	if (scenefx) {
+		if (win->corner_pieces[0].buffer) {
+			wlr_scene_buffer_set_corner_radius(win->corner_pieces[0].buffer, ctx->inner_radius, CORNER_LOCATION_ALL);
+		}
+		/* what is drawn into the window by others and fills it: only a frame of the window's own has that */
+		apply_scenefx_corner_radius_tree(&win->view->content_tree->node, r, ctx->width, ctx->height);
+	}
+#endif
+	if (win->corner_pieces[count - 1].buffer) {
+		wex_surface_voter_attach(&win->corner_voter, win->view->server->scene,
+			win->corner_pieces[count - 1].buffer, ctx->surface);
+		if (root_was_enabled) {
+			wex_surface_voter_assert(&win->corner_voter);
+		}
+	}
+}
+
 /* 1. Corner radius clipping */
 static void
 effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 {
+	if (ctx->has_frame && ctx->radius > 0 && !win->scene && ctx->has_buffer && ctx->root) {
+		effects_frame(win, ctx);
+		return;
+	}
+	if (win->corner_frame) {
+		drop_corner_pieces(win);
+		win->effects_valid = false;
+	}
+
+	/* a frame without round corners, and one that is maximized: the bands around it are transparent */
+	int radius = win->frame_flags ? 0 : win->corner_radius;
 	struct wlr_surface *surface = ctx->surface;
 	struct wlr_scene_buffer *root = ctx->root;
 	int width = ctx->width, height = ctx->height;
@@ -2411,7 +2532,7 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 		if (win->corner_pieces || win->corner_tree) {
 			drop_corner_pieces(win);
 		}
-		int r = (win->scene || !has_buffer) ? 0 : win->corner_radius;
+		int r = (win->scene || !has_buffer) ? 0 : radius;
 		if (root) {
 			scene_node_set_enabled(&root->node, true);
 			wlr_scene_buffer_set_corner_radius(root, r,
@@ -2431,9 +2552,9 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 					wex_surface_find_buffer(&native->content_tree->node, native->surface);
 				if (native_root) {
 					struct wlr_box full = {0, 0, width, height};
-					if (win->corner_radius > 0 && has_buffer &&
+					if (radius > 0 && has_buffer &&
 					    wex_scene_matches(win->scene, &full)) {
-						wlr_scene_buffer_set_corner_radius(native_root, win->corner_radius, CORNER_LOCATION_ALL);
+						wlr_scene_buffer_set_corner_radius(native_root, radius, CORNER_LOCATION_ALL);
 						native_root->point_accepts_input = wex_window_point_accepts_input;
 					} else {
 						wlr_scene_buffer_set_corner_radius(native_root, 0, CORNER_LOCATION_NONE);
@@ -2445,7 +2566,7 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 	} else
 #endif
 	{
-		if (win->corner_radius == 0 || win->scene || !has_buffer) {
+		if (radius == 0 || win->scene || !has_buffer) {
 			drop_corner_pieces(win);
 			if (root) {
 				scene_node_set_enabled(&root->node, true);
@@ -2453,7 +2574,7 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 		} else if (root) {
 			bool root_was_enabled = root->node.enabled;
 			scene_node_set_enabled(&root->node, false);
-			count = compute_corner_slices(width, height, win->corner_radius, slices);
+			count = compute_corner_slices(width, height, radius, slices);
 
 			if (!win->corner_tree || win->num_corner_pieces != count) {
 				drop_corner_pieces(win);
@@ -2519,10 +2640,22 @@ effects_corners(struct wex_window *win, struct effects_ctx *ctx)
 static void
 effects_backdrop(struct wex_window *win, struct effects_ctx *ctx, bool want_backdrop)
 {
-	int width = ctx->width, height = ctx->height;
-	struct wlr_box geometry = ctx->geometry;
+	struct wlr_box geometry = ctx->geometry, area = ctx->inner;
 	struct wlr_box *slices = ctx->slices;
 	size_t count = ctx->count;
+	struct wlr_box region = { win->effects_left, win->effects_top,
+		win->effects_right - win->effects_left, win->effects_bottom - win->effects_top };
+	bool has_region = win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_REGION;
+
+	if (has_region && win->frame_flags) {
+		/* not in the bands around the frame; and all of the frame has its corners */
+		struct wlr_box clipped;
+		if (!wlr_box_intersection(&clipped, &region, &area)) {
+			clipped = (struct wlr_box){0};
+		}
+		region = clipped;
+		has_region = !wlr_box_equal(&region, &area);
+	}
 #if HAVE_SCENEFX
 	struct server *server = ctx->server;
 	bool scenefx_active = ctx->scenefx_active;
@@ -2587,16 +2720,12 @@ effects_backdrop(struct wex_window *win, struct effects_ctx *ctx, bool want_back
 			compute_backdrop_color(win->effects_backdrop, win->effects_flags,
 				win->effects_tint, bcolor);
 
-			if (win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_REGION) {
-				int bx = win->effects_left;
-				int by = win->effects_top;
-				int bw = win->effects_right - win->effects_left;
-				int bh = win->effects_bottom - win->effects_top;
-				if (bw > 0 && bh > 0) {
+			if (has_region) {
+				if (region.width > 0 && region.height > 0) {
 					struct wlr_scene_rect *rect = wlr_scene_rect_create(
-						win->backdrop_tree, bw, bh, bcolor);
+						win->backdrop_tree, region.width, region.height, bcolor);
 					if (rect) {
-						wlr_scene_node_set_position(&rect->node, bx, by);
+						wlr_scene_node_set_position(&rect->node, region.x, region.y);
 #if HAVE_SCENEFX
 						if (blur_enabled) {
 							wlr_scene_rect_set_backdrop_blur(rect, true);
@@ -2609,12 +2738,12 @@ effects_backdrop(struct wex_window *win, struct effects_ctx *ctx, bool want_back
 					}
 				}
 #if HAVE_SCENEFX
-			} else if (scenefx_active && win->corner_radius > 0) {
+			} else if (scenefx_active && ctx->inner_radius > 0) {
 				struct wlr_scene_rect *rect = wlr_scene_rect_create(
-					win->backdrop_tree, width, height, bcolor);
+					win->backdrop_tree, area.width, area.height, bcolor);
 				if (rect) {
-					wlr_scene_node_set_position(&rect->node, 0, 0);
-					wlr_scene_rect_set_corner_radius(rect, win->corner_radius, CORNER_LOCATION_ALL);
+					wlr_scene_node_set_position(&rect->node, area.x, area.y);
+					wlr_scene_rect_set_corner_radius(rect, ctx->inner_radius, CORNER_LOCATION_ALL);
 					if (blur_enabled) {
 						wlr_scene_rect_set_backdrop_blur(rect, true);
 						if (win->effects_backdrop == WEX_WINDOW_MANAGER_V1_BACKDROP_MICA) {
@@ -2624,7 +2753,7 @@ effects_backdrop(struct wex_window *win, struct effects_ctx *ctx, bool want_back
 					}
 				}
 #endif
-			} else if (win->corner_radius > 0 && count > 0) {
+			} else if (count > 0) {
 				for (size_t i = 0; i < count; i++) {
 					struct wlr_scene_rect *rect = wlr_scene_rect_create(
 						win->backdrop_tree, slices[i].width, slices[i].height, bcolor);
@@ -2634,9 +2763,9 @@ effects_backdrop(struct wex_window *win, struct effects_ctx *ctx, bool want_back
 				}
 			} else {
 				struct wlr_scene_rect *rect = wlr_scene_rect_create(
-					win->backdrop_tree, width, height, bcolor);
+					win->backdrop_tree, area.width, area.height, bcolor);
 				if (rect) {
-					wlr_scene_node_set_position(&rect->node, 0, 0);
+					wlr_scene_node_set_position(&rect->node, area.x, area.y);
 #if HAVE_SCENEFX
 					if (blur_enabled) {
 						wlr_scene_rect_set_backdrop_blur(rect, true);
@@ -2652,7 +2781,14 @@ effects_backdrop(struct wex_window *win, struct effects_ctx *ctx, bool want_back
 	}
 }
 
-/* 3. Shadow */
+static bool
+frame_is_active(struct wex_window *win)
+{
+	struct view *active = win->manager ? win->manager->server->active_view : NULL;
+	return active && (active == win->view || wex_scene_group_root(active) == win->view);
+}
+
+/* 3. Shadow, and the border of a visible frame */
 static void
 effects_shadow(struct wex_window *win, struct effects_ctx *ctx)
 {
@@ -2664,6 +2800,37 @@ effects_shadow(struct wex_window *win, struct effects_ctx *ctx)
 #endif
 
 	scene_tree_destroy_and_null(&win->shadow_tree);
+	scene_tree_destroy_and_null(&win->border_tree);
+
+	if (win->frame_flags) {
+		if (!ctx->has_frame || !has_buffer) {
+			return;
+		}
+		double scale = win->view->output ? win->view->output->wlr_output->scale : 1.0;
+		int x = ctx->frame.x - geometry.x, y = ctx->frame.y - geometry.y;
+		enum wex_shadow_kind kind = win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_AERO ? WEX_SHADOW_AERO :
+			!win->corner_radius ? WEX_SHADOW_SQUARE :
+			win->corner_radius * scale < 4.5 ? WEX_SHADOW_SMALL :
+			win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_DARK ? WEX_SHADOW_DARK : WEX_SHADOW_ROUND;
+		if (!frame_is_active(win) && kind != WEX_SHADOW_SMALL) {
+			kind++;
+		}
+		if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW) &&
+				(win->shadow_tree = wlr_scene_tree_create(win->view->scene_tree))) {
+			wlr_scene_node_set_position(&win->shadow_tree->node, x, y);
+			wex_shadow_create(win->shadow_tree, kind, ctx->frame.width, ctx->frame.height, scale);
+		}
+		if (ctx->border && ctx->count > 0 && !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_NO_BORDER) &&
+				(win->border_tree = wlr_scene_tree_create(win->view->scene_tree))) {
+			/* #757575 at 40 %, as uxtheme draws it into other frames, or as DWMWA_BORDER_COLOR has it */
+			uint32_t color = win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_BORDER_COLOR ?
+				0xff000000 | win->frame_color : 0x66757575;
+			wlr_scene_node_set_position(&win->border_tree->node, x, y);
+			wex_border_create(win->border_tree, color, ctx->frame.width, ctx->frame.height, ctx->radius,
+				win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_OWN);
+		}
+		return;
+	}
 
 	if ((win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW) && has_buffer) {
 		win->shadow_tree = wlr_scene_tree_create(win->view->scene_tree);
@@ -2776,6 +2943,26 @@ wex_window_update_effects(struct wex_window *win)
 		.server = server, .scenefx_active = scenefx_active, .blur_enabled = blur_enabled,
 #endif
 	};
+	struct wlr_box whole = { 0, 0, width, height };
+	struct wlr_box frame = { win->frame_left, win->frame_top,
+		width - win->frame_left - win->frame_right, height - win->frame_top - win->frame_bottom };
+	ctx.frame = win->frame_flags && frame.width > 0 && frame.height > 0 ? frame : whole;
+	ctx.has_frame = win->frame_flags && !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_FULL);
+	ctx.radius = win->frame_flags && !ctx.has_frame ? 0 : (int)win->corner_radius;
+	if (ctx.has_frame) {
+		if (ctx.radius * 2 > ctx.frame.width) ctx.radius = ctx.frame.width / 2;
+		if (ctx.radius * 2 > ctx.frame.height) ctx.radius = ctx.frame.height / 2;
+	}
+	/* small corners, square ones and Aero's have it in the window's picture; without one the title goes on to the edge */
+	ctx.border = ctx.has_frame && ctx.radius > 0 && !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_AERO) &&
+		win->corner_radius * (win->view->output ? win->view->output->wlr_output->scale : 1.0f) >= 4.5f &&
+		(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_OWN || !(win->frame_flags & WEX_WINDOW_V1_FRAME_FLAGS_NO_BORDER));
+	ctx.inner = ctx.frame;
+	ctx.inner_radius = ctx.radius;
+	if (ctx.border) {
+		ctx.inner = (struct wlr_box){ ctx.frame.x + 1, ctx.frame.y + 1, ctx.frame.width - 2, ctx.frame.height - 2 };
+		ctx.inner_radius--;
+	}
 	effects_corners(win, &ctx);
 	size_t count = ctx.count;
 
@@ -2794,6 +2981,10 @@ wex_window_update_effects(struct wex_window *win)
 	key.height = height;
 	key.geom_x = geometry.x;
 	key.geom_y = geometry.y;
+	key.frame_flags = win->frame_flags;
+	key.frame_color = win->frame_color;
+	key.frame = ctx.frame;
+	key.active = win->frame_flags && frame_is_active(win);
 	key.corner_slice_count = (uint32_t)count;
 	key.buffer_scale = surface->current.scale;
 	key.output_scale = (win->view->output && win->view->output->wlr_output)
@@ -2819,6 +3010,9 @@ wex_window_update_effects(struct wex_window *win)
 	bool want_shadow = ((win->effects_flags &
 		(WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW | WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_CLASS_SHADOW))
 		&& has_buffer);
+	if (win->frame_flags) {
+		want_shadow = (win->effects_flags & WEX_WINDOW_MANAGER_V1_EFFECT_FLAGS_SHADOW) && ctx.has_frame && has_buffer;
+	}
 	bool key_matches = win->effects_valid && memcmp(&key, &win->effects_key, sizeof(key)) == 0;
 	bool need_backdrop = !key_matches || ((win->backdrop_tree != NULL) != want_backdrop);
 	bool need_shadow = !key_matches || ((win->shadow_tree != NULL) != want_shadow);
@@ -2893,6 +3087,54 @@ handle_wex_window_set_corner_radius(struct wl_client *client,
 	win->corner_radius = radius;
 	win->effects_valid = false;
 	wex_window_update_effects(win);
+}
+
+static void
+handle_wex_window_set_frame(struct wl_client *client, struct wl_resource *resource, uint32_t flags, uint32_t color,
+		int32_t left, int32_t top, int32_t right, int32_t bottom)
+{
+	struct wex_window *win = wl_resource_get_user_data(resource);
+	if (!win) {
+		return;
+	}
+	if (!wex_client_is_privileged(client, win->manager->server)) {
+		wl_resource_post_error(resource, 0, "permission denied");
+		return;
+	}
+	if (!win->view || !win->view->surface || wl_resource_get_client(win->view->surface->resource) != client) {
+		wl_resource_post_error(resource, 0, "permission denied: not surface owner");
+		return;
+	}
+	if (!(flags & WEX_WINDOW_V1_FRAME_FLAGS_VISIBLE)) {
+		flags = 0;
+	}
+	if (left < 0 || top < 0 || right < 0 || bottom < 0 || left > 1000 || top > 1000 || right > 1000 || bottom > 1000) {
+		return;
+	}
+	win->frame_flags = flags;
+	win->frame_color = color & 0xffffff;
+	win->frame_left = left;
+	win->frame_top = top;
+	win->frame_right = right;
+	win->frame_bottom = bottom;
+	win->effects_valid = false;
+	wex_window_update_effects(win);
+}
+
+void
+wex_window_active_changed(struct view *old_view, struct view *new_view)
+{
+	struct view *views[2] = { old_view, new_view };
+
+	if (old_view == new_view) {
+		return;
+	}
+	for (int i = 0; i < 2; i++) {
+		struct view *root = views[i] ? wex_scene_group_root(views[i]) : NULL;
+		if (root && root->wex_window && root->wex_window->frame_flags) {
+			wex_window_update_effects(root->wex_window);
+		}
+	}
 }
 
 static void
@@ -3968,6 +4210,7 @@ static const struct wex_window_v1_interface wex_window_impl = {
 	.configure_foreign = handle_wex_window_configure_foreign,
 	.configure_foreign_frame = handle_wex_window_configure_foreign_frame,
 	.set_topmost = handle_wex_window_set_topmost,
+	.set_frame = handle_wex_window_set_frame,
 	.capture_foreign_pointer = handle_wex_window_capture_foreign_pointer,
 	.resize_foreign = handle_wex_window_resize_foreign,
 	.commit_foreign_resize = handle_wex_window_commit_foreign_resize,
@@ -3985,6 +4228,7 @@ wex_window_resource_destroy(struct wl_resource *resource)
 			wl_list_init(&win->surface_commit.link);
 		}
 		win->corner_radius = 0;
+		win->frame_flags = 0;
 		win->effects_backdrop = 0;
 		win->effects_flags = 0;
 		drop_corner_pieces(win);
@@ -4203,7 +4447,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 21, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 22, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);
@@ -4226,6 +4470,7 @@ wex_window_manager_finish(struct server *server)
 
 	manager_clear_all_thumbnails(manager);
 	manager_end_peek(manager);
+	wex_shadow_finish();
 
 	struct wex_manager_bound *bound, *bound_tmp;
 	wl_list_for_each_safe(bound, bound_tmp, &manager->manager_resources, link) {
