@@ -36,6 +36,7 @@ struct wex_context {
 	struct zwp_virtual_keyboard_manager_v1 *virtual_keyboard_manager;
 
 	uint32_t last_enter_serial;
+	uint32_t last_button_serial;
 	int pointer_x;
 	int pointer_y;
 	bool pointer_entered;

@@ -244,6 +244,10 @@ run_check "Policy 1: activate(A) raises Window A above Window B at (175, 175) Re
 run_check "Policy 2: Newly mapped wex window has no keyboard focus until activate()" \
     "$SCRIPT_DIR/policy-client" --socket wex-shell-0 --test 2 --wait 0
 
+# the session is locked while a window is dragged
+run_check "Session lock during a drag: the window gets no key, the lock screen gets every key" \
+    "$SCRIPT_DIR/lock-drag-client" --socket wex-shell-0
+
 # TEST 12: wex close unfocused policy (Test 3)
 run_check "Policy 3: Closing focused wex window defocuses rather than stealing focus to another wex window" \
     "$SCRIPT_DIR/policy-client" --socket wex-shell-0 --test 3 --wait 0

@@ -332,6 +332,8 @@ handle_new_session_lock(struct wl_listener *listener, void *data)
 
 	/* Remember the focused view to restore it on unlock */
 	manager->last_active_view = manager->server->active_view;
+	/* During a drag seat_focus_surface() does nothing, and a Windows program has the keyboard then. */
+	interactive_stop(manager->server);
 	seat_focus_surface(&manager->server->seat, NULL);
 
 	struct output *output;

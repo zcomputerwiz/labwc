@@ -60,9 +60,9 @@ pointer_handle_button(void *data, struct wl_pointer *pointer,
 		uint32_t serial, uint32_t time, uint32_t button, uint32_t state)
 {
 	(void)pointer;
-	(void)serial;
 	(void)time;
 	struct wex_context *ctx = data;
+	ctx->last_button_serial = serial;
 	ctx->last_button = button;
 	ctx->last_button_state = state;
 	ctx->button_event_count++;

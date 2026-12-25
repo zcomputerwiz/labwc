@@ -5,6 +5,7 @@
 #include "labwc.h"
 #include "regions.h"
 #include "resize-indicator.h"
+#include "resize-outlines.h"
 #include "snap.h"
 #include "view.h"
 #include "window-rules.h"
@@ -296,4 +297,17 @@ interactive_cancel(struct view *view)
 
 	/* Restore keyboard/pointer focus */
 	seat_focus_override_end(&view->server->seat);
+}
+
+void
+interactive_stop(struct server *server)
+{
+	struct view *view = server->grabbed_view;
+	if (!view) {
+		return;
+	}
+	if (resize_outlines_enabled(view)) {
+		resize_outlines_finish(view);
+	}
+	interactive_cancel(view);
 }
