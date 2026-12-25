@@ -564,6 +564,61 @@ main(int argc, char **argv)
 	}
 	printf("[geometry-source-client] PASS (a3) snapped configure_foreign serial=43 scale=120 size=256x196\n");
 
+	/* (a4) The native acknowledges with a commit that has no content and never draws: it keeps its 256x196, and that is
+	 * its answer, long before the layout's 2 s are over (BINT-101). */
+	wex_window_v1_configure_foreign(frame.wex_win, 44, 20, 40, 257, 197);
+	pump_all(&native, &bridge, &obs18, &obs17);
+	xdg_surface_ack_configure(target.xdg_surface, target.configure_serial);
+	wl_surface_commit(target.surface);
+	xdg_surface_ack_configure(frame.xdg_surface, frame.configure_serial);
+	resize_window_buffer(&frame, frame.configured_width, frame.configured_height, 0xffff0000);
+	pump_all(&native, &bridge, &obs18, &obs17);
+	usleep(400000);
+	pump_all(&native, &bridge, &obs18, &obs17);
+	if (status.configured_serial != 44) {   /* the frame follows the size that was kept */
+		xdg_surface_ack_configure(frame.xdg_surface, frame.configure_serial);
+		resize_window_buffer(&frame, frame.configured_width, frame.configured_height, 0xffff0000);
+		pump_all(&native, &bridge, &obs18, &obs17);
+	}
+	if (status.configured_serial != 44 || status.configured_status != WEX_WINDOW_V1_GROUP_STATUS_ACTIVE ||
+			item18->geom_serial != 44 || item18->geom_width != 256 || item18->geom_height != 196) {
+		fprintf(stderr, "[geometry-source-client] FAIL (a4) a native that keeps its size: cfg=%u/%u serial=%u size=%dx%d\n",
+			status.configured_serial, status.configured_status,
+			item18->geom_serial, item18->geom_width, item18->geom_height);
+		return 1;
+	}
+	printf("[geometry-source-client] PASS (a4) a native that keeps its size has answered\n");
+
+	/* (a5) The native acknowledges with an empty commit and draws 50 ms later; the frame answers 500 ms after that. The
+	 * frame has the layout's time for it: no answer from the compositor before, and one group all the time. */
+	unsigned replies = status.configured_replies;
+	wex_window_v1_configure_foreign(frame.wex_win, 45, 20, 40, 280, 210);
+	pump_all(&native, &bridge, &obs18, &obs17);
+	xdg_surface_ack_configure(target.xdg_surface, target.configure_serial);
+	wl_surface_commit(target.surface);
+	assert(wl_display_roundtrip(native.display) >= 0);
+	usleep(50000);
+	resize_window_buffer(&target, 280, 210, 0xff338855);
+	pump_all(&native, &bridge, &obs18, &obs17);
+	usleep(500000);
+	pump_all(&native, &bridge, &obs18, &obs17);
+	if (status.configured_replies != replies || status.group != WEX_WINDOW_V1_GROUP_STATUS_ACTIVE) {
+		fprintf(stderr, "[geometry-source-client] FAIL (a5) the layout ended before the frame answered: cfg=%u/%u group=%u\n",
+			status.configured_serial, status.configured_status, status.group);
+		return 1;
+	}
+	xdg_surface_ack_configure(frame.xdg_surface, frame.configure_serial);
+	resize_window_buffer(&frame, frame.configured_width, frame.configured_height, 0xffff0000);
+	pump_all(&native, &bridge, &obs18, &obs17);
+	if (status.configured_serial != 45 || status.configured_status != WEX_WINDOW_V1_GROUP_STATUS_ACTIVE ||
+			item18->geom_serial != 45 || item18->geom_width != 280 || item18->geom_height != 210) {
+		fprintf(stderr, "[geometry-source-client] FAIL (a5) a native that draws later: cfg=%u/%u serial=%u size=%dx%d\n",
+			status.configured_serial, status.configured_status,
+			item18->geom_serial, item18->geom_width, item18->geom_height);
+		return 1;
+	}
+	printf("[geometry-source-client] PASS (a5) a native that draws after its acknowledgement leaves the frame its time\n");
+
 	/* (b) Client-side resize without configure_foreign reports serial=0. The group is kept with the native's own size
 	 * (BINT-3, wexcomp 436f85f2), not dropped. */
 	src_before = item18->geom_source_events;

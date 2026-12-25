@@ -1248,6 +1248,7 @@ resize_timeout(void *data)
 	struct wex_scene *scene = data;
 	if (scene->resize->kept_size && !scene->resize->ready) {
 		/* the native had time to draw and did not: it keeps its size, and that is its answer */
+		scene->resize->kept_size = false;
 		scene->resize->ready = true;
 		scene->resize->actual = scene->native->current;
 		wl_event_source_timer_update(scene->resize->timeout, 2000 - KEPT_SIZE_MSEC);
@@ -1454,6 +1455,12 @@ resize_native_committed(struct wex_scene *scene)
 			wl_event_source_timer_update(resize->timeout, KEPT_SIZE_MSEC);
 		}
 		return;
+	}
+	if (resize->kept_size) {
+		/* it only acknowledged first and draws now: the frame has the rest of the time, not that of resize_timeout's
+		 * question whether the native draws at all */
+		resize->kept_size = false;
+		wl_event_source_timer_update(resize->timeout, 2000 - KEPT_SIZE_MSEC);
 	}
 	struct wlr_box previous = resize->actual;
 	resize->actual = scene->native->current;
