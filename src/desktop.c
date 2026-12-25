@@ -10,6 +10,7 @@
 #include "osd.h"
 #include "ssd.h"
 #include "view.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "window-rules.h"
 #include "workspaces.h"
@@ -49,6 +50,11 @@ desktop_focus_view_impl(struct view *view, bool raise)
 	 * 'request_activate' and 'request_minimize'.
 	 */
 	if (!view->surface) {
+		return;
+	}
+
+	/* covered by the consent prompt: xdg-activation, the taskbar and the window switcher change nothing meanwhile */
+	if (!wex_exclusive_allows_view(view)) {
 		return;
 	}
 
@@ -137,7 +143,8 @@ desktop_topmost_focusable_view(struct server *server)
 			continue;
 		}
 		view = node_view_from_node(node);
-		if (view->mapped && view_is_focusable(view) && !view_is_wex(view)) {
+		if (view->mapped && view_is_focusable(view) && !view_is_wex(view)
+				&& wex_exclusive_allows_view(view)) {
 			return view;
 		}
 	}
@@ -252,8 +259,8 @@ get_surface_from_layer_node(struct wlr_scene_node *node)
 }
 
 /* TODO: make this less big and scary */
-struct cursor_context
-get_cursor_context(struct server *server)
+static struct cursor_context
+find_cursor_context(struct server *server)
 {
 	struct cursor_context ret = {.type = LAB_SSD_NONE};
 	struct wlr_cursor *cursor = server->seat.cursor;
@@ -385,5 +392,20 @@ get_cursor_context(struct server *server)
 	 *       wlr_log(WLR_DEBUG, "Unknown node detected");
 	 */
 	return ret;
+}
+
+struct cursor_context
+get_cursor_context(struct server *server)
+{
+	struct cursor_context ctx = find_cursor_context(server);
+	if (wex_exclusive_held(server)) {
+		bool allowed = ctx.surface ? wex_exclusive_allows(server, ctx.surface)
+			: ctx.view && wex_exclusive_allows_view(ctx.view);
+		if (!allowed) {
+			/* the pointer is over nothing */
+			return (struct cursor_context){.type = LAB_SSD_NONE};
+		}
+	}
+	return ctx;
 }
 

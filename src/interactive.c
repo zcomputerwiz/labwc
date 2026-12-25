@@ -3,6 +3,7 @@
 #include "edges.h"
 #include "input/keyboard.h"
 #include "labwc.h"
+#include "protocols/wex-exclusive.h"
 #include "regions.h"
 #include "resize-indicator.h"
 #include "resize-outlines.h"
@@ -64,7 +65,8 @@ interactive_begin(struct view *view, enum input_mode mode, uint32_t edges)
 	struct server *server = view->server;
 	struct seat *seat = &server->seat;
 
-	if (server->input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
+	if (server->input_mode != LAB_INPUT_STATE_PASSTHROUGH
+			|| !wex_exclusive_allows_view(view)) {
 		return;
 	}
 

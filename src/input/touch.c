@@ -10,6 +10,7 @@
 #include "labwc.h"
 #include "config/mousebind.h"
 #include "action.h"
+#include "protocols/wex-exclusive.h"
 
 /* Holds layout -> surface offsets to report motion events in relative coords */
 struct touch_point {
@@ -51,6 +52,10 @@ touch_get_coords(struct seat *seat, struct wlr_touch *touch, double x, double y,
 	struct wlr_surface *surface = lab_wlr_surface_from_node(node);
 
 	if (surface && !wlr_surface_accepts_touch(seat->seat, surface)) {
+		surface = NULL;
+	}
+	/* covered by the consent prompt: the emulated pointer is over nothing either */
+	if (surface && !wex_exclusive_allows(seat->server, surface)) {
 		surface = NULL;
 	}
 	return surface;
@@ -146,6 +151,7 @@ handle_touch_down(struct wl_listener *listener, void *data)
 		struct mousebind *mousebind;
 		wl_list_for_each(mousebind, &rc.mousebinds, link) {
 			if (mousebind->mouse_event == MOUSE_ACTION_PRESS
+					&& !wex_exclusive_held(seat->server)
 					&& mousebind->button == BTN_LEFT
 					&& mousebind->context == LAB_SSD_CLIENT) {
 				actions_run(view, seat->server, &mousebind->actions, NULL);
@@ -192,6 +198,28 @@ handle_touch_up(struct wl_listener *listener, void *data)
 			break;
 		}
 	}
+}
+
+void
+touch_drop_points(struct seat *seat)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	struct touch_point *touch_point, *tmp;
+	wl_list_for_each_safe(touch_point, tmp, &seat->touch_points, link) {
+		if (touch_point->surface) {
+			wlr_seat_touch_notify_up(seat->seat,
+				now.tv_sec * 1000 + now.tv_nsec / 1000000,
+				touch_point->touch_id);
+		} else {
+			/* no release will come for the button it stood for */
+			lab_set_remove(&seat->bound_buttons, BTN_LEFT);
+		}
+		wl_list_remove(&touch_point->link);
+		zfree(touch_point);
+	}
+	wlr_seat_touch_notify_frame(seat->seat);
 }
 
 void

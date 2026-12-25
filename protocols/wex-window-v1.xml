@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="22">
+  <interface name="wex_window_manager_v1" version="23">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -285,6 +285,62 @@
       </description>
       <arg name="enabled" type="uint"/>
     </request>
+    <request name="get_exclusive" since="23">
+      <description summary="the screen and the input for the administrator's consent prompt alone">
+        Asks for the screen and the input for the windows of this client
+        alone, as the administrator's consent prompt needs them. The answer is
+        one event of the new object: granted or refused.
+
+        Only a program in the system role is granted: the process connected to
+        the private endpoint, with the compositor's user, and with the group
+        that the protected sysrun.conf names as its effective group. The group
+        is the kernel's word (SO_PEERCRED), and it must not be the
+        compositor's own. Without the file, or without the group, nobody is
+        granted.
+      </description>
+      <arg name="id" type="new_id" interface="wex_exclusive_v1"/>
+    </request>
+  </interface>
+
+  <interface name="wex_exclusive_v1" version="1">
+    <description summary="a client holds the screen">
+      From granted until the object ends, every window of the client, also one
+      it has already, lies above a dimmed cover over all outputs, and
+      everything else lies below it. Only the client's windows get keyboard,
+      pointer, touch and pen. Below the cover nothing gets input and nothing
+      can take it: activation requests, layer-shell keyboard wishes, popup
+      grabs, drags, pointer constraints and shell keys do nothing meanwhile,
+      and what of these was going on has ended. Keys and buttons that were
+      down before are not reported to the client, nor is their release. There
+      is no text input (zwp_text_input_v3), an input method gets no key, and
+      events of virtual keyboards and pointers are dropped. Requests for a
+      picture of an output fail.
+
+      Several clients can hold at the same time. Each of them has input, the
+      user's click decides between them; when one ends, the newest one left
+      gets the keyboard.
+
+      A session lock lies above it all.
+
+      The compositor sets no limit in time: whoever started the prompt ends
+      it. The key combinations for another virtual terminal keep working, as
+      the way out when a client hangs.
+    </description>
+    <request name="destroy" type="destructor">
+      <description summary="end it">
+        Ends the hold, as the end of the client's connection does. When it was
+        the last one, the cover goes and the window that had the keyboard
+        before gets it back.
+      </description>
+    </request>
+    <event name="granted">
+      <description summary="the client holds the screen"/>
+    </event>
+    <event name="refused">
+      <description summary="the client may not hold the screen">
+        Nothing has changed. The object has no further use.
+      </description>
+    </event>
   </interface>
 
   <interface name="wex_surface_effects_v1" version="1">
@@ -362,7 +418,7 @@
     </request>
   </interface>
 
-  <interface name="wex_window_v1" version="22">
+  <interface name="wex_window_v1" version="23">
     <description summary="window controls interface">
       Provides operations for stacking, layering, shell edge reservation,
       and direct activation. Its version is the manager's (get_window), as

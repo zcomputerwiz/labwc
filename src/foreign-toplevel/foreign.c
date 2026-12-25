@@ -4,25 +4,37 @@
 #include "common/macros.h"
 #include "common/mem.h"
 #include "labwc.h"
+#include "protocols/wex-exclusive.h"
 #include "view.h"
 #include "foreign-toplevel-internal.h"
 
-/* Internal API */
+/*
+ * Internal API. Nobody else closes, hides or moves the consent prompt.
+ */
 void
 foreign_request_minimize(struct foreign_toplevel *toplevel, bool minimized)
 {
+	if (wex_exclusive_is_holder_view(toplevel->view)) {
+		return;
+	}
 	view_minimize(toplevel->view, minimized);
 }
 
 void
 foreign_request_maximize(struct foreign_toplevel *toplevel, enum view_axis axis)
 {
+	if (wex_exclusive_is_holder_view(toplevel->view)) {
+		return;
+	}
 	view_maximize(toplevel->view, axis, /*store_natural_geometry*/ true);
 }
 
 void
 foreign_request_fullscreen(struct foreign_toplevel *toplevel, bool fullscreen)
 {
+	if (wex_exclusive_is_holder_view(toplevel->view)) {
+		return;
+	}
 	view_set_fullscreen(toplevel->view, fullscreen);
 }
 
@@ -41,6 +53,9 @@ foreign_request_activate(struct foreign_toplevel *toplevel)
 void
 foreign_request_close(struct foreign_toplevel *toplevel)
 {
+	if (wex_exclusive_is_holder_view(toplevel->view)) {
+		return;
+	}
 	view_close(toplevel->view);
 }
 

@@ -42,6 +42,7 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 #include <wlr/render/wlr_texture.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include "protocols/xx-zones.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "protocols/pointer-warp.h"
 #include <wlr/types/wlr_alpha_modifier_v1.h>
@@ -927,8 +928,10 @@ server_init(struct server *server)
 		wlr_scene_set_linux_dmabuf_v1(server->scene, server->linux_dmabuf);
 	}
 
-	wlr_export_dmabuf_manager_v1_create(server->wl_display);
-	wlr_screencopy_manager_v1_create(server->wl_display);
+	server->export_dmabuf_manager =
+		wlr_export_dmabuf_manager_v1_create(server->wl_display);
+	server->screencopy_manager =
+		wlr_screencopy_manager_v1_create(server->wl_display);
 	wlr_data_control_manager_v1_create(server->wl_display);
 	server->security_context_manager_v1 =
 		wlr_security_context_manager_v1_create(server->wl_display);
@@ -986,6 +989,7 @@ server_init(struct server *server)
 	layers_init(server);
 	lab_zone_manager_init(server);
 	wex_window_manager_init(server);
+	wex_exclusive_init(server);
 	server->alpha_modifier = wlr_alpha_modifier_v1_create(server->wl_display);
 	lab_pointer_warp_manager_init(server);
 
@@ -1058,6 +1062,7 @@ server_finish(struct server *server)
 		wl_event_source_remove(sighup_source);
 	}
 	wl_display_destroy_clients(server->wl_display);
+	wex_exclusive_finish(server);
 	wlr_backend_destroy(server->backend);
 	wlr_allocator_destroy(server->allocator);
 	wlr_renderer_destroy(server->renderer);

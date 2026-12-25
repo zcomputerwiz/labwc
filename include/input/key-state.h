@@ -23,6 +23,8 @@ void key_state_set_pressed(uint32_t keycode, bool is_pressed);
 void key_state_store_pressed_key_as_bound(uint32_t keycode);
 bool key_state_corresponding_press_event_was_bound(uint32_t keycode);
 void key_state_bound_key_remove(uint32_t keycode);
+/* all keys that are down count as bound: no client is told of them, nor of their release */
+void key_state_bind_pressed_keys(void);
 int key_state_nr_bound_keys(void);
 int key_state_nr_pressed_keys(void);
 

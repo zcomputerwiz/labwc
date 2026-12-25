@@ -8,6 +8,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include "protocols/pointer-warp.h"
+#include "protocols/wex-exclusive.h"
 #include "pointer-warp-v1-protocol.h"
 #include "labwc.h"
 #include "input/cursor.h"
@@ -32,7 +33,7 @@ handle_warp_pointer(struct wl_client *client,
 	(void)client; (void)pointer_resource; (void)serial;
 	struct lab_pointer_warp_manager *manager = wl_resource_get_user_data(resource);
 	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
-	if (!surface) {
+	if (!surface || !wex_exclusive_allows(manager->server, surface)) {
 		return;
 	}
 

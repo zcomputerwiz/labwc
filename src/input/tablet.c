@@ -18,6 +18,7 @@
 #include "labwc.h"
 #include "idle.h"
 #include "action.h"
+#include "protocols/wex-exclusive.h"
 
 static enum motion
 tool_motion_mode(enum motion motion, struct wlr_tablet_tool *tool)
@@ -170,6 +171,10 @@ tablet_get_coords(struct drawing_tablet *tablet, double *x, double *y, double *d
 	struct wlr_surface *surface = lab_wlr_surface_from_node(node);
 
 	if (surface && !wlr_surface_accepts_tablet_v2(tablet->tablet_v2, surface)) {
+		return NULL;
+	}
+	/* covered by the consent prompt: the emulated pointer is over nothing either */
+	if (surface && !wex_exclusive_allows(tablet->seat->server, surface)) {
 		return NULL;
 	}
 	return surface;
@@ -573,6 +578,7 @@ handle_tablet_tool_button(struct wl_listener *listener, void *data)
 			struct mousebind *mousebind;
 			wl_list_for_each(mousebind, &rc.mousebinds, link) {
 				if (mousebind->mouse_event == MOUSE_ACTION_PRESS
+						&& !wex_exclusive_held(tool->seat->server)
 						&& mousebind->button == button
 						&& mousebind->context == LAB_SSD_CLIENT) {
 					actions_run(view, tool->seat->server,

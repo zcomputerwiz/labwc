@@ -13,6 +13,7 @@
 #include "snap-constraints.h"
 #include "view.h"
 #include "protocols/xx-zones.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "protocols/wex-surface.h"
 #include "xx-zones-v1-protocol.h"
@@ -901,8 +902,10 @@ xdg_toplevel_view_map(struct view *view)
 	struct wlr_xdg_surface *xdg_surface = xdg_surface_from_view(view);
 	wlr_scene_node_set_enabled(&view->scene_tree->node, true);
 	wex_window_manager_on_view_map(view);
+	wex_exclusive_place_view(view);
 
-	if (!view->foreign_toplevel) {
+	/* the consent prompt is in no list of windows */
+	if (!view->foreign_toplevel && !wex_exclusive_is_holder_view(view)) {
 		init_foreign_toplevel(view);
 		/*
 		 * Initial outputs will be synced via

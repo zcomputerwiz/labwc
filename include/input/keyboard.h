@@ -10,6 +10,8 @@ struct keyboard;
 struct wlr_keyboard;
 
 void keyboard_reset_current_keybind(void);
+/* ends the keyboard bindings that run; what is down now is nobody's any more */
+void keyboard_drop_keys(struct seat *seat);
 void keyboard_configure(struct seat *seat, struct wlr_keyboard *kb,
 	bool is_virtual);
 

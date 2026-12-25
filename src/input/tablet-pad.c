@@ -12,6 +12,7 @@
 #include "input/tablet-pad.h"
 #include "input/tablet.h"
 #include "labwc.h"
+#include "protocols/wex-exclusive.h"
 
 void
 tablet_pad_attach_tablet(struct seat *seat)
@@ -106,6 +107,11 @@ handle_button(struct wl_listener *listener, void *data)
 		wl_container_of(listener, pad, handlers.button);
 	struct wlr_tablet_pad_button_event *ev = data;
 
+	/* the pad stays with the window that was active: it is covered by the consent prompt */
+	if (pad->current_surface && !wex_exclusive_allows(pad->seat->server, pad->current_surface)) {
+		return;
+	}
+
 	if (!rc.tablet.force_mouse_emulation
 			&& pad->pad_v2 && pad->current_surface) {
 		wlr_tablet_v2_tablet_pad_notify_button(pad->pad_v2, ev->button,
@@ -132,6 +138,11 @@ handle_ring(struct wl_listener *listener, void *data)
 		wl_container_of(listener, pad, handlers.ring);
 	struct wlr_tablet_pad_ring_event *ev = data;
 
+	/* the pad stays with the window that was active: it is covered by the consent prompt */
+	if (pad->current_surface && !wex_exclusive_allows(pad->seat->server, pad->current_surface)) {
+		return;
+	}
+
 	if (!rc.tablet.force_mouse_emulation
 			&& pad->pad_v2 && pad->current_surface) {
 		wlr_tablet_v2_tablet_pad_notify_ring(pad->pad_v2,
@@ -147,6 +158,11 @@ handle_strip(struct wl_listener *listener, void *data)
 	struct drawing_tablet_pad *pad =
 		wl_container_of(listener, pad, handlers.strip);
 	struct wlr_tablet_pad_strip_event *ev = data;
+
+	/* the pad stays with the window that was active: it is covered by the consent prompt */
+	if (pad->current_surface && !wex_exclusive_allows(pad->seat->server, pad->current_surface)) {
+		return;
+	}
 
 	if (!rc.tablet.force_mouse_emulation
 			&& pad->pad_v2 && pad->current_surface) {

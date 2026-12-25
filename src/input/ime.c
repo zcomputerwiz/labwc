@@ -5,6 +5,7 @@
 #include "common/mem.h"
 #include "input/ime.h"
 #include "node.h"
+#include "protocols/wex-exclusive.h"
 #include "view.h"
 
 #define SAME_CLIENT(wlr_obj1, wlr_obj2) \
@@ -35,6 +36,11 @@ get_keyboard_grab(struct keyboard *keyboard)
 	struct wlr_input_method_v2 *input_method =
 		keyboard->base.seat->input_method_relay->input_method;
 	if (!input_method || !input_method->keyboard_grab) {
+		return NULL;
+	}
+
+	/* a password is typed */
+	if (wex_exclusive_held(keyboard->base.seat->server)) {
 		return NULL;
 	}
 
@@ -116,6 +122,27 @@ input_method_keyboard_grab_forward_key(struct keyboard *keyboard,
 	}
 }
 
+void
+input_method_relay_drop_keys(struct input_method_relay *relay)
+{
+	struct wlr_input_method_keyboard_grab_v2 *grab = relay->input_method
+		? relay->input_method->keyboard_grab : NULL;
+	if (grab) {
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		for (int i = 0; i < relay->forwarded_pressed_keys.size; i++) {
+			wlr_input_method_keyboard_grab_v2_send_key(grab,
+				now.tv_sec * 1000 + now.tv_nsec / 1000000,
+				relay->forwarded_pressed_keys.values[i],
+				WL_KEYBOARD_KEY_STATE_RELEASED);
+		}
+		struct wlr_keyboard_modifiers none = {0};
+		wlr_input_method_keyboard_grab_v2_send_modifiers(grab, &none);
+	}
+	relay->forwarded_pressed_keys = (struct lab_set){0};
+	relay->forwarded_modifiers = (struct wlr_keyboard_modifiers){0};
+}
+
 /*
  * update_text_inputs_focused_surface() should be called beforehand to set
  * right text-inputs to choose from.
@@ -174,7 +201,9 @@ update_text_inputs_focused_surface(struct input_method_relay *relay)
 		struct wlr_text_input_v3 *input = text_input->input;
 
 		struct wlr_surface *new_focused_surface;
+		/* nobody has text input while the consent prompt has the screen, the prompt neither: a password is typed */
 		if (relay->input_method && relay->focused_surface
+				&& !wex_exclusive_held(relay->seat->server)
 				&& SAME_CLIENT(input, relay->focused_surface)) {
 			new_focused_surface = relay->focused_surface;
 		} else {
@@ -272,6 +301,7 @@ update_popup_position(struct input_method_popup *popup)
 		&popup->tree->node, popup_box.x, popup_box.y);
 	/* Make sure IME popups are always on top, above layer-shell surfaces */
 	wlr_scene_node_raise_to_top(&relay->popup_tree->node);
+	wex_exclusive_raise(server);
 
 	wlr_input_popup_surface_v2_send_text_input_rectangle(
 		popup->popup_surface, &(struct wlr_box){
@@ -334,7 +364,8 @@ handle_keyboard_grab_destroy(struct wl_listener *listener, void *data)
 	struct wlr_input_method_keyboard_grab_v2 *keyboard_grab = data;
 	wl_list_remove(&relay->keyboard_grab_destroy.link);
 
-	if (keyboard_grab->keyboard) {
+	if (keyboard_grab->keyboard
+			&& !wex_exclusive_held(relay->seat->server)) {
 		/* Send modifier state to original client */
 		wlr_seat_keyboard_notify_modifiers(
 			keyboard_grab->input_method->seat,

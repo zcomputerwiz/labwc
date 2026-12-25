@@ -18,6 +18,7 @@
 #include "input/keyboard.h"
 #include "input/key-state.h"
 #include "labwc.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "view.h"
 
@@ -341,7 +342,10 @@ new_keyboard(struct seat *seat, struct wlr_input_device *device, bool is_virtual
 
 	keyboard_setup_handlers(keyboard);
 
-	wlr_seat_set_keyboard(seat->seat, kb);
+	/* a program can make one at any time, with a layout of its own */
+	if (!is_virtual || !wex_exclusive_held(seat->server)) {
+		wlr_seat_set_keyboard(seat->seat, kb);
+	}
 
 	return (struct input *)keyboard;
 }
@@ -500,6 +504,7 @@ new_virtual_pointer(struct wl_listener *listener, void *data)
 
 	struct input *input = new_pointer(seat, device);
 	device->data = input;
+	input->is_virtual_pointer = true;
 	seat_add_device(seat, input);
 	if (event->suggested_output) {
 		wlr_cursor_map_input_to_output(seat->cursor, device,
@@ -700,8 +705,12 @@ static void
 seat_focus(struct seat *seat, struct wlr_surface *surface,
 		bool replace_exclusive_layer, bool is_lock_surface)
 {
+	struct server *server = seat->server;
+	/* the consent prompt's keyboard: not even a layer-shell surface's exclusive wish counts then */
+	bool held = wex_exclusive_held(server);
+
 	/* Respect layer-shell exclusive keyboard-interactivity. */
-	if (seat->focused_layer && seat->focused_layer->current.keyboard_interactive
+	if (!held && seat->focused_layer && seat->focused_layer->current.keyboard_interactive
 			== ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
 				&& !replace_exclusive_layer) {
 		return;
@@ -712,8 +721,12 @@ seat_focus(struct seat *seat, struct wlr_surface *surface,
 	 * It should also come before the !surface condition, or the
 	 * lock screen may lose focus and become impossible to unlock.
 	 */
-	struct server *server = seat->server;
 	if (server->session_lock_manager->locked && !is_lock_surface) {
+		return;
+	}
+
+	/* also before the !surface condition: nobody takes the keyboard from the prompt */
+	if (held && !wex_exclusive_allows(server, surface)) {
 		return;
 	}
 

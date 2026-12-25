@@ -17,6 +17,7 @@
 #include "osd.h"
 #include "regions.h"
 #include "view.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "workspaces.h"
 
@@ -48,6 +49,15 @@ void
 keyboard_reset_current_keybind(void)
 {
 	cur_keybind = NULL;
+}
+
+void
+keyboard_drop_keys(struct seat *seat)
+{
+	keyboard_cancel_all_keybind_repeats(seat);
+	cur_keybind = NULL;
+	should_cancel_cycling_on_next_key_release = false;
+	key_state_bind_pressed_keys();
 }
 
 static void
@@ -143,6 +153,10 @@ keyboard_modifiers_notify(struct wl_listener *listener, void *data)
 	struct server *server = seat->server;
 	struct wlr_keyboard *wlr_keyboard = keyboard->wlr_keyboard;
 
+	if (keyboard->is_virtual && wex_exclusive_held(server)) {
+		return;
+	}
+
 	if (server->input_mode == LAB_INPUT_STATE_MOVE) {
 		/* Any change to the modifier state re-enable region snap */
 		seat->region_prevent_snap = false;
@@ -172,6 +186,10 @@ keyboard_modifiers_notify(struct wl_listener *listener, void *data)
 		/* Send modifiers to focused client */
 		wlr_seat_keyboard_notify_modifiers(seat->seat,
 			&wlr_keyboard->modifiers);
+
+		if (wex_exclusive_held(server)) {
+			return;
+		}
 
 		/*
 		 * Also broadcast them to non-keyboard-focused clients.
@@ -507,6 +525,21 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 	key_state_set_pressed(event->keycode,
 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
+	/*
+	 * The consent prompt gets every key: none is a binding, none goes to the
+	 * shell. Only the way to another console stays.
+	 */
+	if (wex_exclusive_held(server)) {
+		if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+			return handle_key_release(server, event->keycode);
+		}
+		if (handle_change_vt_key(server, keyboard, &keyinfo.translated)) {
+			key_state_store_pressed_key_as_bound(event->keycode);
+			return LAB_KEY_HANDLED_TRUE_AND_VT_CHANGED;
+		}
+		return LAB_KEY_HANDLED_FALSE;
+	}
+
 	if (wex_window_manager_handle_key(server, event->keycode,
 			keyinfo.raw.nr_syms ? keyinfo.raw.syms[0] : XKB_KEY_NoSymbol,
 			keyinfo.modifiers,
@@ -659,6 +692,15 @@ keyboard_key_notify(struct wl_listener *listener, void *data)
 	struct seat *seat = keyboard->base.seat;
 	struct wlr_keyboard_key_event *event = data;
 	struct wlr_seat *wlr_seat = seat->seat;
+
+	/* a program's keys are not the user's answer to the consent prompt */
+	if (keyboard->is_virtual && wex_exclusive_held(seat->server)) {
+		if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+			key_state_set_pressed(event->keycode, false);
+			key_state_bound_key_remove(event->keycode);
+		}
+		return;
+	}
 	idle_manager_notify_activity(seat->seat);
 
 	/* any new press/release cancels current keybind repeat */

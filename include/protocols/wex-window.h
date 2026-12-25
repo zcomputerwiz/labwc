@@ -52,6 +52,7 @@ struct wex_window_manager {
 	bool shell_keys_start_down;
 	bool shell_keys_late;                    /* the sending ended with modifiers down: hold_keyboard may be on its way */
 	uint32_t shell_keys_start;               /* the keycode that started the sending */
+	uint32_t shell_keys_start_sym;           /* and its keysym */
 };
 
 struct wex_effects_key {
@@ -207,6 +208,10 @@ bool wex_client_is_privileged(const struct wl_client *client, struct server *ser
 bool wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surface *focused,
 	uint32_t keycode, uint32_t keysym, uint32_t modifiers, bool pressed);
 bool wex_window_manager_has_shell_keys(struct wex_window_manager *manager);
+/* the consent prompt takes the input: ends the shell's keys and a pointer capture */
+void wex_window_manager_stop_input(struct wex_window_manager *manager);
+/* the view's place in the scene is its layer's again */
+void wex_window_restore_layer(struct view *view);
 /* keyboard.c hooks, same order as before. handle_key: true when the shell took the key (the key state is updated).
  * redirect_key: true when focus went to the associated Wine frame and the key goes on through the normal path. */
 bool wex_window_manager_handle_key(struct server *server, uint32_t keycode, uint32_t keysym,

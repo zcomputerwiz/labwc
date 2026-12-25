@@ -4,6 +4,7 @@
 #include "common/mem.h"
 #include "labwc.h"
 #include "node.h"
+#include "protocols/wex-exclusive.h"
 
 struct session_lock_output {
 	struct wlr_scene_tree *tree;
@@ -290,6 +291,7 @@ handle_lock_unlock(struct wl_listener *listener, void *data)
 		desktop_focus_topmost_view(manager->server);
 	}
 	manager->last_active_view = NULL;
+	wex_exclusive_refocus(manager->server);
 
 	cursor_update_focus(manager->server);
 }

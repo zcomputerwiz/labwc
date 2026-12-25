@@ -24,6 +24,7 @@
 #include "labwc.h"
 #include "layers.h"
 #include "menu/menu.h"
+#include "protocols/wex-exclusive.h"
 #include "regions.h"
 #include "resistance.h"
 #include "resize-outlines.h"
@@ -752,6 +753,9 @@ constrain_cursor(struct server *server, struct wlr_pointer_constraint_v1
 	if (seat->current_constraint == constraint) {
 		return;
 	}
+	if (constraint && !wex_exclusive_allows(server, constraint->surface)) {
+		return;
+	}
 	wl_list_remove(&seat->constraint_commit.link);
 	if (seat->current_constraint) {
 		if (!constraint) {
@@ -845,6 +849,9 @@ cursor_motion(struct wl_listener *listener, void *data)
 	struct seat *seat = wl_container_of(listener, seat, cursor_motion);
 	struct server *server = seat->server;
 	struct wlr_pointer_motion_event *event = data;
+	if (wex_exclusive_refuses_device(seat->server, &event->pointer->base)) {
+		return;
+	}
 	idle_manager_notify_activity(seat->seat);
 	cursor_set_visible(seat, /* visible */ true);
 
@@ -872,6 +879,9 @@ cursor_motion_absolute(struct wl_listener *listener, void *data)
 	struct seat *seat = wl_container_of(
 		listener, seat, cursor_motion_absolute);
 	struct wlr_pointer_motion_absolute_event *event = data;
+	if (wex_exclusive_refuses_device(seat->server, &event->pointer->base)) {
+		return;
+	}
 	idle_manager_notify_activity(seat->seat);
 	cursor_set_visible(seat, /* visible */ true);
 
@@ -895,7 +905,8 @@ static void
 handle_release_mousebinding(struct server *server,
 		struct cursor_context *ctx, uint32_t button)
 {
-	if (server->input_mode == LAB_INPUT_STATE_WINDOW_SWITCHER) {
+	if (server->input_mode == LAB_INPUT_STATE_WINDOW_SWITCHER
+			|| wex_exclusive_held(server)) {
 		return;
 	}
 
@@ -960,7 +971,8 @@ static bool
 handle_press_mousebinding(struct server *server, struct cursor_context *ctx,
 		uint32_t button)
 {
-	if (server->input_mode == LAB_INPUT_STATE_WINDOW_SWITCHER) {
+	if (server->input_mode == LAB_INPUT_STATE_WINDOW_SWITCHER
+			|| wex_exclusive_held(server)) {
 		return false;
 	}
 
@@ -1079,7 +1091,14 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
 	bool consumed_by_frame_context =
 		handle_press_mousebinding(server, &ctx, button);
 
+	/* no bindings while the consent prompt has the screen; with two of them the click decides who has the keyboard */
+	if (ctx.view && wex_exclusive_is_holder_view(ctx.view)) {
+		desktop_focus_view_forced(ctx.view, /*raise*/ true);
+	}
+
 	if (ctx.surface && !consumed_by_frame_context) {
+		/* a new press: an old one that was dropped has no part in it */
+		lab_set_remove(&seat->bound_buttons, button);
 		/* Notify client with pointer focus of button press */
 		return true;
 	}
@@ -1159,6 +1178,32 @@ cursor_finish_button_release(struct seat *seat, uint32_t button)
 	return false;
 }
 
+void
+cursor_drop_buttons(struct seat *seat)
+{
+	struct wlr_seat_pointer_state *state = &seat->seat->pointer_state;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	seat_reset_pressed(seat);
+	while (state->button_count > 0) {
+		size_t count = state->button_count;
+		uint32_t button = state->buttons[0];
+		wlr_seat_pointer_notify_button(seat->seat, msec(&now), button,
+			WL_POINTER_BUTTON_STATE_RELEASED);
+		lab_set_add(&seat->bound_buttons, button);
+		if (state->button_count >= count) {
+			break;
+		}
+	}
+	wlr_seat_pointer_notify_frame(seat->seat);
+
+	struct mousebind *mousebind;
+	wl_list_for_each(mousebind, &rc.mousebinds, link) {
+		mousebind->pressed_in_context = false;
+	}
+}
+
 static void
 cursor_button(struct wl_listener *listener, void *data)
 {
@@ -1168,6 +1213,12 @@ cursor_button(struct wl_listener *listener, void *data)
 	 */
 	struct seat *seat = wl_container_of(listener, seat, cursor_button);
 	struct wlr_pointer_button_event *event = data;
+	if (wex_exclusive_refuses_device(seat->server, &event->pointer->base)) {
+		if (event->state == WL_POINTER_BUTTON_STATE_RELEASED) {
+			lab_set_remove(&seat->bound_buttons, event->button);
+		}
+		return;
+	}
 	idle_manager_notify_activity(seat->seat);
 	cursor_set_visible(seat, /* visible */ true);
 
@@ -1363,6 +1414,9 @@ cursor_axis(struct wl_listener *listener, void *data)
 	assert(event->pointer->base.type == WLR_INPUT_DEVICE_POINTER
 		|| event->pointer->base.type == WLR_INPUT_DEVICE_TOUCH);
 	struct input *input = event->pointer->base.data;
+	if (wex_exclusive_refuses_device(server, &event->pointer->base)) {
+		return;
+	}
 	double scroll_factor = input->scroll_factor;
 
 	struct cursor_context ctx = get_cursor_context(server);
@@ -1370,7 +1424,8 @@ cursor_axis(struct wl_listener *listener, void *data)
 	cursor_set_visible(seat, /* visible */ true);
 
 	/* Bindings swallow mouse events if activated */
-	bool handled = handle_cursor_axis(server, &ctx, event);
+	bool handled = !wex_exclusive_held(server)
+		&& handle_cursor_axis(server, &ctx, event);
 
 	if (ctx.surface && !handled) {
 		/* Make sure we are sending the events to the surface under the cursor */

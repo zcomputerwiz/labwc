@@ -141,9 +141,9 @@ keyboard_handle_enter(void *data, struct wl_keyboard *keyboard,
 {
 	(void)keyboard;
 	(void)serial;
-	(void)keys;
 	struct wex_context *ctx = data;
 	ctx->keyboard_focus_surface = surface;
+	ctx->enter_key_count = keys->size / sizeof(uint32_t);
 }
 
 static void

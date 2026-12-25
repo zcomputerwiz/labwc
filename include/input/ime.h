@@ -88,6 +88,12 @@ struct input_method_relay *input_method_relay_create(struct seat *seat);
 
 void input_method_relay_finish(struct input_method_relay *relay);
 
+/*
+ * The keys that were forwarded to the input method's grab come up there. While
+ * the consent prompt holds the screen it gets none, and no surface has text input.
+ */
+void input_method_relay_drop_keys(struct input_method_relay *relay);
+
 /* Updates currently focused surface. Surface must belong to the same seat. */
 void input_method_relay_set_focus(struct input_method_relay *relay,
 	struct wlr_surface *surface);

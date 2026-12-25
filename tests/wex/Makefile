@@ -37,7 +37,12 @@ PROTO_GEN_H = \
 PROTO_OBJS = $(PROTO_GEN_C:.c=.o)
 COMMON_OBJS = shm-common.o $(PROTO_OBJS)
 
-TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client shell-keys-client lock-drag-client
+# only consent-client's
+CONSENT_PROTO = input-method-unstable-v2 wlr-screencopy-unstable-v1 wlr-layer-shell-unstable-v1 text-input-unstable-v3 xdg-activation-v1
+CONSENT_GEN_H = $(CONSENT_PROTO:=-client-protocol.h)
+CONSENT_OBJS = $(CONSENT_PROTO:=-protocol.o)
+
+TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client shell-keys-client lock-drag-client consent-client
 
 all: $(TARGETS)
 
@@ -95,6 +100,36 @@ xdg-decoration-unstable-v1-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/unstable/
 	$(WAYLAND_SCANNER) client-header $< $@
 
 xdg-decoration-unstable-v1-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
+	$(WAYLAND_SCANNER) private-code $< $@
+
+input-method-unstable-v2-client-protocol.h: $(TOP_PROTOCOLS_DIR)/input-method-unstable-v2.xml
+	$(WAYLAND_SCANNER) client-header $< $@
+
+input-method-unstable-v2-protocol.c: $(TOP_PROTOCOLS_DIR)/input-method-unstable-v2.xml
+	$(WAYLAND_SCANNER) private-code $< $@
+
+wlr-screencopy-unstable-v1-client-protocol.h: $(TOP_PROTOCOLS_DIR)/wlr-screencopy-unstable-v1.xml
+	$(WAYLAND_SCANNER) client-header $< $@
+
+wlr-screencopy-unstable-v1-protocol.c: $(TOP_PROTOCOLS_DIR)/wlr-screencopy-unstable-v1.xml
+	$(WAYLAND_SCANNER) private-code $< $@
+
+wlr-layer-shell-unstable-v1-client-protocol.h: $(TOP_PROTOCOLS_DIR)/wlr-layer-shell-unstable-v1.xml
+	$(WAYLAND_SCANNER) client-header $< $@
+
+wlr-layer-shell-unstable-v1-protocol.c: $(TOP_PROTOCOLS_DIR)/wlr-layer-shell-unstable-v1.xml
+	$(WAYLAND_SCANNER) private-code $< $@
+
+text-input-unstable-v3-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/unstable/text-input/text-input-unstable-v3.xml
+	$(WAYLAND_SCANNER) client-header $< $@
+
+text-input-unstable-v3-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/unstable/text-input/text-input-unstable-v3.xml
+	$(WAYLAND_SCANNER) private-code $< $@
+
+xdg-activation-v1-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/staging/xdg-activation/xdg-activation-v1.xml
+	$(WAYLAND_SCANNER) client-header $< $@
+
+xdg-activation-v1-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/staging/xdg-activation/xdg-activation-v1.xml
 	$(WAYLAND_SCANNER) private-code $< $@
 
 shm-common.o: shm-common.c shm-common.h $(PROTO_GEN_H)
@@ -163,7 +198,12 @@ scale-edge-client: scale-edge-client.o $(COMMON_OBJS)
 shell-keys-client: shell-keys-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -Wno-unused-parameter -o $@ $^ $(LIBS)
 
+consent-client.o: $(CONSENT_GEN_H)
+
+consent-client: consent-client.o $(COMMON_OBJS) $(CONSENT_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
 clean:
-	rm -f $(TARGETS) *.o $(PROTO_GEN_C) $(PROTO_GEN_H)
+	rm -f $(TARGETS) *.o $(PROTO_GEN_C) $(PROTO_GEN_H) $(CONSENT_GEN_H) $(CONSENT_PROTO:=-protocol.c)
 
 .PHONY: all clean

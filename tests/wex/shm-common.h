@@ -45,6 +45,7 @@ struct wex_context {
 	struct wl_surface *keyboard_focus_surface;
 	uint32_t last_key, last_key_state;
 	unsigned key_event_count;
+	unsigned enter_key_count;   /* the keys that were down at the last wl_keyboard.enter */
 	uint32_t last_button;
 	uint32_t last_button_state;
 	int button_event_count;

@@ -74,6 +74,8 @@ struct input {
 	struct seat *seat;
 	/* Set for pointer/touch devices */
 	double scroll_factor;
+	/* a program's (zwlr_virtual_pointer_v1) */
+	bool is_virtual_pointer;
 	struct wl_listener destroy;
 	struct wl_list link; /* seat.inputs */
 };
@@ -326,6 +328,10 @@ struct server {
 
 	struct lab_zone_manager *zone_manager;
 	struct wex_window_manager *wex_window_manager;
+	struct wex_exclusive *wex_exclusive;
+	/* asked for pictures of the screen; none while the consent prompt holds it */
+	struct wlr_screencopy_manager_v1 *screencopy_manager;
+	struct wlr_export_dmabuf_manager_v1 *export_dmabuf_manager;
 	struct wlr_scene_tree *desktop_tree;
 #if HAVE_SCENEFX
 	/* cached blur of the desktop layer for Mica backdrops, created on first use */
@@ -439,6 +445,7 @@ struct output {
 
 	struct wl_listener destroy;
 	struct wl_listener frame;
+	struct wl_listener precommit;
 	struct wl_listener request_state;
 	struct wl_listener commit;
 	struct wl_listener present;

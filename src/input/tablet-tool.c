@@ -60,6 +60,21 @@ handle_destroy(struct wl_listener *listener, void *data)
 }
 
 void
+tablet_tool_drop_focus(struct seat *seat)
+{
+	struct drawing_tablet_tool *tool;
+	wl_list_for_each(tool, &seat->tablet_tools, link) {
+		if (!tool->tool_v2 || !tool->tool_v2->focused_surface) {
+			continue;
+		}
+		if (tool->tool_v2->is_down) {
+			wlr_tablet_v2_tablet_tool_notify_up(tool->tool_v2);
+		}
+		wlr_tablet_v2_tablet_tool_notify_proximity_out(tool->tool_v2);
+	}
+}
+
+void
 tablet_tool_create(struct seat *seat,
 		struct wlr_tablet_tool *wlr_tablet_tool)
 {

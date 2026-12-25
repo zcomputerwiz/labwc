@@ -25,6 +25,7 @@
 #include "ssd.h"
 #include "view.h"
 #include "protocols/xx-zones.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "window-rules.h"
 #include "wlr/util/log.h"
@@ -1622,6 +1623,7 @@ view_toggle_always_on_top(struct view *view)
 		wlr_scene_node_reparent(&view->scene_tree->node,
 			view->server->view_tree_always_on_top);
 	}
+	wex_exclusive_place_view(view);
 }
 
 bool
@@ -1644,6 +1646,7 @@ view_toggle_always_on_bottom(struct view *view)
 		wlr_scene_node_reparent(&view->scene_tree->node,
 			view->server->view_tree_always_on_bottom);
 	}
+	wex_exclusive_place_view(view);
 }
 
 void
@@ -1663,6 +1666,7 @@ view_move_to_workspace(struct view *view, struct workspace *workspace)
 		view->workspace = workspace;
 		wlr_scene_node_reparent(&view->scene_tree->node,
 			workspace->tree);
+		wex_exclusive_place_view(view);
 	}
 }
 
@@ -2674,6 +2678,8 @@ view_destroy(struct view *view)
 		/* Application got killed while moving around */
 		interactive_cancel(view);
 	}
+
+	wex_exclusive_view_destroyed(view);
 
 	if (server->active_view == view) {
 		server->active_view = NULL;

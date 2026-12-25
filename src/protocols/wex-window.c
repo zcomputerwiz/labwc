@@ -21,6 +21,7 @@
 #include <wlr/util/transform.h>
 #include <wlr/util/log.h>
 #include "protocols/wex-surface.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "wex-shadow.h"
 #include "protocols/xx-zones.h"
@@ -742,6 +743,13 @@ static void handle_manager_hold_keyboard(struct wl_client *client, struct wl_res
 static void handle_manager_release_keyboard(struct wl_client *client, struct wl_resource *resource);
 static void handle_manager_set_frame_events(struct wl_client *client, struct wl_resource *resource, uint32_t enabled);
 
+static void
+handle_manager_get_exclusive(struct wl_client *client, struct wl_resource *resource, uint32_t id)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	wex_exclusive_request(manager->server, client, 1, id);
+}
+
 static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.destroy = handle_manager_destroy,
 	.get_window = handle_manager_get_window,
@@ -756,6 +764,7 @@ static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.set_material = handle_manager_set_material,
 	.get_surface_effects = handle_manager_get_surface_effects,
 	.set_frame_events = handle_manager_set_frame_events,
+	.get_exclusive = handle_manager_get_exclusive,
 };
 
 static void
@@ -811,6 +820,7 @@ restack_shell(struct wex_window *win)
 		if (want != server->shell_tree) {
 			wlr_scene_node_lower_to_bottom(&win->view->scene_tree->node);
 		}
+		wex_exclusive_place_view(win->view);
 	}
 }
 
@@ -946,23 +956,11 @@ handle_wex_window_place_bottom(struct wl_client *client,
 }
 
 static void
-handle_wex_window_set_layer(struct wl_client *client,
-		struct wl_resource *resource,
-		uint32_t layer)
+place_in_layer(struct wex_window *win)
 {
-	struct wex_window *win = wl_resource_get_user_data(resource);
-	if (!win || !win->view) {
-		return;
-	}
-
-	win->layer = layer;
-	if (win->foreign && layer != WEX_WINDOW_V1_LAYER_NORMAL
-			&& layer != WEX_WINDOW_V1_LAYER_TOPMOST) {
-		release_foreign_association(win, true);
-	}
 	struct server *server = win->manager->server;
 
-	switch (layer) {
+	switch (win->layer) {
 	case WEX_WINDOW_V1_LAYER_TOPMOST:
 		wlr_scene_node_reparent(&win->view->scene_tree->node,
 			server->view_tree_always_on_top);
@@ -996,6 +994,38 @@ handle_wex_window_set_layer(struct wl_client *client,
 		}
 		break;
 	}
+	/* the consent prompt's window stays above the cover, whatever layer it has */
+	wex_exclusive_place_view(win->view);
+}
+
+static void
+handle_wex_window_set_layer(struct wl_client *client,
+		struct wl_resource *resource,
+		uint32_t layer)
+{
+	struct wex_window *win = wl_resource_get_user_data(resource);
+	if (!win || !win->view) {
+		return;
+	}
+
+	win->layer = layer;
+	if (win->foreign && layer != WEX_WINDOW_V1_LAYER_NORMAL
+			&& layer != WEX_WINDOW_V1_LAYER_TOPMOST) {
+		release_foreign_association(win, true);
+	}
+	place_in_layer(win);
+}
+
+void
+wex_window_restore_layer(struct view *view)
+{
+	if (view->wex_window) {
+		place_in_layer(view->wex_window);
+		return;
+	}
+	struct workspace *workspace = view->workspace
+		? view->workspace : view->server->workspaces.current;
+	wlr_scene_node_reparent(&view->scene_tree->node, workspace->tree);
 }
 
 static void
@@ -1578,6 +1608,10 @@ static void render_set_parent(struct wl_client *client, struct wl_resource *reso
 		width > 0 && width <= 16384 && height > 0 && height <= 16384 &&
 		x >= -65536 && x <= 65536 && y >= -65536 && y <= 65536)
 		parent = find_window_handle(render->manager, handle);
+	/* nobody else draws into the consent prompt */
+	if (parent && parent->view && wex_exclusive_is_holder_view(parent->view) &&
+		wl_resource_get_client(parent->resource) != client)
+		parent = NULL;
 	if (!parent || !parent->view || !parent->view->surface) {
 		render_detach(render);
 		return;
@@ -1899,6 +1933,7 @@ handle_wex_window_capture_foreign_pointer(struct wl_client *client, struct wl_re
 {
 	struct wex_window *frame = wl_resource_get_user_data(resource);
 	bool allowed = capture == 1 && frame->scene && frame->view && frame->view->mapped &&
+		wex_exclusive_allows_view(frame->view) &&
 		epoch == frame->focus_epoch &&
 		wex_scene_focus_target(frame->scene) == WEX_WINDOW_V1_FOCUS_TARGET_FRAME;
 	if (!capture && epoch == frame->capture_epoch) wex_window_release_pointer_capture(frame);
@@ -3961,6 +3996,11 @@ handle_manager_set_thumbnails(struct wl_client *client,
 		    !src_win || !src_win->view || !src_win->view->surface) {
 			continue;
 		}
+		/* no picture of the consent prompt, and none in it */
+		if (wex_exclusive_is_holder_view(dest_win->view) ||
+		    wex_exclusive_is_holder_view(src_win->view)) {
+			continue;
+		}
 
 		int64_t dw = (int64_t)rec->dest_rect[2] - rec->dest_rect[0];
 		int64_t dh = (int64_t)rec->dest_rect[3] - rec->dest_rect[1];
@@ -4023,7 +4063,7 @@ manager_apply_peek_to_view(struct wex_window_manager *manager, struct view *view
 	 * group; the whole group shares one visibility decision. */
 	struct view *root = wex_scene_group_root(view);
 
-	if (!manager->peek_active) {
+	if (!manager->peek_active || wex_exclusive_is_holder_view(root)) {
 		scene_node_set_enabled(&view->scene_tree->node, view->mapped && !view->minimized);
 		return;
 	}
@@ -4357,6 +4397,7 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 		manager->shell_keys_held = false;
 		manager->shell_keys_late = false;
 		manager->shell_keys_start = keycode;
+		manager->shell_keys_start_sym = keysym;
 		manager->shell_keys_start_down = true;
 	}
 	wex_window_manager_v1_send_shell_key(manager->shell_keys_resource, keysym, modifiers,
@@ -4369,6 +4410,28 @@ wex_window_manager_shell_key(struct wex_window_manager *manager, struct wlr_surf
 		manager->shell_keys_late = modifiers_without_key(modifiers, keysym) != 0;
 	}
 	return true;
+}
+
+void
+wex_window_manager_stop_input(struct wex_window_manager *manager)
+{
+	if (!manager) {
+		return;
+	}
+	if (manager->pointer_capture) {
+		wex_window_release_pointer_capture(manager->pointer_capture);
+	}
+	if (manager->shell_keys_resource && (manager->shell_keys_sending || manager->shell_keys_late)) {
+		/* the shell plays the keys into Wine: they come up there, and its Alt+Tab ends with Alt */
+		wex_window_manager_v1_send_shell_key(manager->shell_keys_resource, manager->shell_keys_start_sym, 0,
+			WL_KEYBOARD_KEY_STATE_RELEASED);
+		wex_window_manager_v1_send_shell_key(manager->shell_keys_resource, XKB_KEY_Alt_L, WLR_MODIFIER_ALT,
+			WL_KEYBOARD_KEY_STATE_RELEASED);
+	}
+	manager->shell_keys_sending = false;
+	manager->shell_keys_held = false;
+	manager->shell_keys_start_down = false;
+	manager->shell_keys_late = false;
 }
 
 static const struct wex_window_v1_interface wex_window_impl = {
@@ -4626,7 +4689,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 22, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 23, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

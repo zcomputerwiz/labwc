@@ -31,6 +31,7 @@
 #include "output-virtual.h"
 #include "protocols/cosmic-workspaces.h"
 #include "protocols/ext-workspace.h"
+#include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "regions.h"
 #include "view.h"
@@ -428,6 +429,7 @@ output_destroy_notify(struct wl_listener *listener, void *data)
 	}
 	wl_list_remove(&output->link);
 	wl_list_remove(&output->frame.link);
+	wl_list_remove(&output->precommit.link);
 	wl_list_remove(&output->destroy.link);
 	wl_list_remove(&output->request_state.link);
 	wl_list_remove(&output->commit.link);
@@ -722,6 +724,13 @@ configure_new_output(struct server *server, struct output *output)
 }
 
 static void
+output_precommit_notify(struct wl_listener *listener, void *data)
+{
+	struct output *output = wl_container_of(listener, output, precommit);
+	wex_exclusive_refuse_captures(output->wlr_output);
+}
+
+static void
 new_output_notify(struct wl_listener *listener, void *data)
 {
 	/*
@@ -793,6 +802,8 @@ new_output_notify(struct wl_listener *listener, void *data)
 	wl_signal_add(&wlr_output->events.destroy, &output->destroy);
 	output->frame.notify = output_frame_notify;
 	wl_signal_add(&wlr_output->events.frame, &output->frame);
+	output->precommit.notify = output_precommit_notify;
+	wl_signal_add(&wlr_output->events.precommit, &output->precommit);
 
 	output->request_state.notify = output_request_state_notify;
 	wl_signal_add(&wlr_output->events.request_state, &output->request_state);
@@ -1170,6 +1181,7 @@ do_output_layout_change(struct server *server)
 		}
 #endif
 	}
+	wex_exclusive_layout_changed(server);
 }
 
 static void

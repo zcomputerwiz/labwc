@@ -11,6 +11,7 @@
 #include "common/mem.h"
 #include "labwc.h"
 #include "node.h"
+#include "protocols/wex-exclusive.h"
 #include "view.h"
 
 struct xdg_popup {
@@ -156,8 +157,11 @@ xdg_popup_create(struct view *view, struct wlr_xdg_popup *wlr_popup)
 	if (parent->role == WLR_XDG_SURFACE_ROLE_POPUP) {
 		parent_tree = parent->surface->data;
 	} else {
-		parent_tree = view->server->xdg_popup_tree;
-		wlr_scene_node_set_position(&view->server->xdg_popup_tree->node,
+		parent_tree = wex_exclusive_tree(view, /*popup*/ true);
+		if (!parent_tree) {
+			parent_tree = view->server->xdg_popup_tree;
+		}
+		wlr_scene_node_set_position(&parent_tree->node,
 			view->current.x, view->current.y);
 	}
 	wlr_popup->base->surface->data =

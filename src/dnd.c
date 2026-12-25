@@ -6,6 +6,7 @@
 #include "dnd.h"
 #include "input/cursor.h"
 #include "labwc.h"  /* for struct seat */
+#include "protocols/wex-exclusive.h"
 #include "view.h"
 
 /* Internal DnD handlers */
@@ -14,6 +15,12 @@ handle_drag_request(struct wl_listener *listener, void *data)
 {
 	struct seat *seat = wl_container_of(listener, seat, drag.events.request);
 	struct wlr_seat_request_start_drag_event *event = data;
+
+	/* a drag would keep the pointer from the consent prompt */
+	if (wex_exclusive_held(seat->server)) {
+		wlr_data_source_destroy(event->drag->source);
+		return;
+	}
 
 	if (wlr_seat_validate_pointer_grab_serial(
 			seat->seat, event->origin, event->serial)) {

@@ -81,6 +81,14 @@ key_state_bound_key_remove(uint32_t keycode)
 	lab_set_remove(&bound, keycode);
 }
 
+void
+key_state_bind_pressed_keys(void)
+{
+	for (int i = 0; i < pressed.size; ++i) {
+		lab_set_add(&bound, pressed.values[i]);
+	}
+}
+
 int
 key_state_nr_bound_keys(void)
 {
