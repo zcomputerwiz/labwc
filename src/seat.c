@@ -18,6 +18,7 @@
 #include "input/keyboard.h"
 #include "input/key-state.h"
 #include "labwc.h"
+#include "protocols/wex-window.h"
 #include "view.h"
 
 static void
