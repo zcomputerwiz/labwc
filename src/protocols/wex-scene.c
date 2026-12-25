@@ -35,6 +35,7 @@ struct resize_transaction {
 	uint32_t serial, configure_serial, edges;
 	bool acknowledged, ready, rollback;
 	bool automatic, frame_seen;
+	bool kept_size;                  /* the native acknowledged the layout with a commit that has no content (BINT-101) */
 	uint32_t group_serial;
 	struct wlr_box client;
 	int extent_tolerance;
@@ -315,9 +316,7 @@ apply_ring(struct wex_scene *scene)
 		scene->frame_width = width;
 		scene->frame_height = height;
 	}
-	bool was_enabled = scene->root.buffer->node.enabled;
-	wlr_scene_node_set_enabled(&scene->root.buffer->node, false);
-	if (was_enabled) {
+	if (wex_surface_hide_root(scene->root.buffer, scene->frame->view->content_tree)) {
 		/* disabling the frame's root, a scene surface, sent the frame wl_surface.leave for its outputs; the native's root
 		 * is on them already and will not say so again */
 		wex_surface_voter_assert(&scene->voter);
@@ -939,7 +938,8 @@ wex_scene_destroy(struct wex_scene *scene)
 	wex_surface_voter_detach(&scene->voter);
 	if (scene->root.buffer) {
 		wl_list_remove(&scene->root.destroy.link);
-		wlr_scene_node_set_enabled(&scene->root.buffer->node, true);
+		if (scene->frame->view) wex_surface_show_root(scene->root.buffer, scene->frame->view->content_tree);
+		else wlr_scene_node_set_enabled(&scene->root.buffer->node, true);
 	}
 	if (scene->native_root.buffer) wl_list_remove(&scene->native_root.destroy.link);
 	wlr_scene_node_destroy(&scene->ring_tree->node);
@@ -1163,8 +1163,8 @@ resize_hold(struct wex_scene *scene)
 	if (!resize) return;
 	for (unsigned i = 0; i < 4; ++i)
 		wlr_scene_node_set_enabled(&scene->ring[i].buffer->node, false);
-	wlr_scene_node_set_enabled(&scene->root.buffer->node, false);
-	wlr_scene_node_set_enabled(&scene->native_root.buffer->node, false);
+	wex_surface_hide_root(scene->root.buffer, scene->frame->view->content_tree);
+	wex_surface_hide_root(scene->native_root.buffer, scene->native->content_tree);
 	wlr_scene_node_set_position(&scene->native->scene_tree->node, resize->native_x, resize->native_y);
 	wlr_scene_node_set_position(&scene->frame->view->scene_tree->node,
 		resize->frame_x, resize->frame_y);
@@ -1201,7 +1201,7 @@ resize_finish(struct wex_scene *scene, uint32_t stage)
 	for (unsigned i = 0; i < 4; ++i) snapshot_destroy(&resize->ring[i]);
 	snapshot_destroy(&resize->native);
 	if (scene->native_root.buffer)
-		wlr_scene_node_set_enabled(&scene->native_root.buffer->node, true);
+		wex_surface_show_root(scene->native_root.buffer, scene->native->content_tree);
 	struct view *views[] = {scene->frame->view, scene->native};
 	for (unsigned i = 0; i < 2; ++i) {
 		if (!views[i] || !views[i]->surface) continue;
@@ -1238,10 +1238,22 @@ resize_finish(struct wex_scene *scene, uint32_t stage)
 	free(resize);
 }
 
+/* How long a native has to draw after it acknowledged a layout with a commit that has no content. foot does that when the
+ * size asked for makes no difference to it (less than a cell, or a rounding at a fractional scale); others may draw later. */
+#define KEPT_SIZE_MSEC 150
+
 static int
 resize_timeout(void *data)
 {
 	struct wex_scene *scene = data;
+	if (scene->resize->kept_size && !scene->resize->ready) {
+		/* the native had time to draw and did not: it keeps its size, and that is its answer */
+		scene->resize->ready = true;
+		scene->resize->actual = scene->native->current;
+		wl_event_source_timer_update(scene->resize->timeout, 2000 - KEPT_SIZE_MSEC);
+		reconfigure_commit(scene);
+		return 0;
+	}
 	if (!scene->resize->automatic && !scene->resize->rollback) {
 		resize_rollback(scene);
 		return 0;
@@ -1342,7 +1354,7 @@ static void
 resize_configure(struct wex_scene *scene, uint32_t stage)
 {
 	struct resize_transaction *resize = scene->resize;
-	resize->acknowledged = resize->ready = false;
+	resize->acknowledged = resize->ready = resize->kept_size = false;
 	/* Keep the xdg serial independent of the controller serial. Calling set_size
 	 * explicitly also sends a fresh configure for same-sized rollback requests.
 	 * XWayland instead confirms its configured size with a surface commit. */
@@ -1436,7 +1448,13 @@ resize_native_committed(struct wex_scene *scene)
 		&scene->native->surface->buffer->base == resize->native.buffer &&
 		scene->native->current.width == resize->original.width &&
 		scene->native->current.height == resize->original.height;
-	if (!(scene->native->surface->current.committed & content) && !original_buffer) return;
+	if (!(scene->native->surface->current.committed & content) && !original_buffer) {
+		if (xdg && resize->automatic && !resize->ready && !resize->kept_size && scene->native->surface->buffer) {
+			resize->kept_size = true;
+			wl_event_source_timer_update(resize->timeout, KEPT_SIZE_MSEC);
+		}
+		return;
+	}
 	struct wlr_box previous = resize->actual;
 	resize->actual = scene->native->current;
 	if (resize->edges & WLR_EDGE_LEFT)

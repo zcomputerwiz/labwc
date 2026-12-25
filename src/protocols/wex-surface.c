@@ -248,6 +248,43 @@ piece_node_destroyed(struct wl_listener *listener, void *data)
 }
 
 static void
+node_set_enabled(struct wlr_scene_node *node, bool enabled)
+{
+	if (node && node->enabled != enabled) {
+		wlr_scene_node_set_enabled(node, enabled);
+	}
+}
+
+/* the tree that holds a scene surface and its subsurfaces, or NULL if that is the content tree */
+static struct wlr_scene_node *
+root_tree(struct wlr_scene_buffer *root, struct wlr_scene_tree *content)
+{
+	return root->node.parent == content ? NULL : &root->node.parent->node;
+}
+
+void
+wex_surface_show_root(struct wlr_scene_buffer *root, struct wlr_scene_tree *content)
+{
+	node_set_enabled(&root->node, true);
+	node_set_enabled(root_tree(root, content), true);
+}
+
+bool
+wex_surface_hide_root(struct wlr_scene_buffer *root, struct wlr_scene_tree *content)
+{
+	struct wlr_scene_node *tree = root_tree(root, content);
+	bool shown = root->node.enabled && (!tree || tree->enabled);
+
+	if (tree && wl_list_length(&root->node.parent->children) == 1) {
+		node_set_enabled(tree, false);
+	} else {
+		node_set_enabled(&root->node, false);
+		node_set_enabled(tree, true);
+	}
+	return shown;
+}
+
+static void
 voter_forget(struct wex_surface_voter *voter)
 {
 	wl_list_remove(&voter->output_enter.link);

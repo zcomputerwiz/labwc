@@ -2075,38 +2075,14 @@ scene_node_set_enabled(struct wlr_scene_node *node, bool enabled)
 	}
 }
 
-/* The tree that holds the scene surface of a window and its subsurfaces, or NULL if that is the content tree (Xwayland),
- * which belongs to view_set_shade(). */
-static struct wlr_scene_node *
-root_tree(struct wex_window *win, struct wlr_scene_buffer *root)
-{
-	struct wlr_scene_tree *tree = root->node.parent;
-	return tree == win->view->content_tree ? NULL : &tree->node;
-}
-
+/* The frame of a hosted group stays as wex-scene.c has it: hidden, its pieces are the ring. Shown for a moment here, it said
+ * at every commit that the frame is on the output it is moving to, while the group was held on the one before (BINT-101). */
 static void
 show_root(struct wex_window *win, struct wlr_scene_buffer *root)
 {
-	scene_node_set_enabled(&root->node, true);
-	scene_node_set_enabled(root_tree(win, root), true);
-}
-
-/* Hides the scene surface of a framed window, whose place its pieces take. At each commit of the surface wlroots enables
- * that node again, and to disable it again would damage all of the window for a change of a few pixels: so the tree that
- * holds it is disabled, unless there is something else in it. Returns whether the node was shown. */
-static bool
-hide_framed_root(struct wex_window *win, struct wlr_scene_buffer *root)
-{
-	struct wlr_scene_node *tree = root_tree(win, root);
-	bool shown = root->node.enabled && (!tree || tree->enabled);
-
-	if (tree && wl_list_length(&root->node.parent->children) == 1) {
-		scene_node_set_enabled(tree, false);
-	} else {
-		scene_node_set_enabled(&root->node, false);
-		scene_node_set_enabled(tree, true);
+	if (!win->scene) {
+		wex_surface_show_root(root, win->view->content_tree);
 	}
-	return shown;
 }
 
 static void
@@ -2554,7 +2530,7 @@ effects_frame(struct wex_window *win, struct effects_ctx *ctx)
 			}
 		}
 	}
-	bool root_was_shown = hide_framed_root(win, ctx->root);
+	bool root_was_shown = wex_surface_hide_root(ctx->root, win->view->content_tree);
 	wlr_scene_node_set_position(&win->corner_tree->node, -ctx->geometry.x, -ctx->geometry.y);
 	for (size_t i = 0; i < count; i++) {
 		win->corner_pieces[i].box = slices[i];

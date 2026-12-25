@@ -31,6 +31,16 @@ struct wlr_surface *wex_surface_piece_surface(struct wlr_scene_buffer *buffer);
 struct wlr_surface *wex_surface_from_buffer(struct wlr_scene_buffer *buffer);
 
 /*
+ * Hide and show ROOT, the scene surface of a window whose place something else takes (its pieces, a hosted group). CONTENT is
+ * the window's content tree. At each commit of the surface wlroots enables ROOT's node again; while it is on, it damages all
+ * of the window and speaks for the surface on outputs and scale. So the tree that holds it is disabled instead, unless there
+ * is something else in it (subsurfaces), or it is CONTENT (Xwayland), which belongs to view_set_shade().
+ * wex_surface_hide_root() returns whether ROOT was shown.
+ */
+bool wex_surface_hide_root(struct wlr_scene_buffer *root, struct wlr_scene_tree *content);
+void wex_surface_show_root(struct wlr_scene_buffer *root, struct wlr_scene_tree *content);
+
+/*
  * The part BOX (surface-local, logical pixels) of the surface that a piece shows. The piece keeps it: every commit of the
  * surface applies it again, clipped to the surface's new size (a box with no area disables the node), so it never depends on
  * when the caller's own commit handler runs, and a commit nobody cropped after (a path that returns early) leaves no
