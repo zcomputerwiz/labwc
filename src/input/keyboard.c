@@ -573,6 +573,17 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 		return true;
 	}
 
+	/*
+	 * A window is dragged. A Windows program has the keyboard meanwhile (see
+	 * seat_focus_override_begin()), but as in a move loop of Windows it gets
+	 * nothing typed. A modifier may still be down afterwards: that it gets.
+	 */
+	if ((server->input_mode == LAB_INPUT_STATE_MOVE || server->input_mode == LAB_INPUT_STATE_RESIZE)
+			&& !keyinfo.is_modifier) {
+		key_state_store_pressed_key_as_bound(event->keycode);
+		return true;
+	}
+
 	return false;
 }
 
