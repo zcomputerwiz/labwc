@@ -594,8 +594,15 @@ void
 view_moved(struct view *view)
 {
 	assert(view);
-	wlr_scene_node_set_position(&view->scene_tree->node,
-		view->current.x, view->current.y);
+	/*
+	 * A hosted native's node is a child of its frame's. At its place on the
+	 * screen it would lie at the sum of the two for a moment, maybe on
+	 * another output, and the client would be told of that output's scale.
+	 */
+	if (!wex_scene_places_view(view)) {
+		wlr_scene_node_set_position(&view->scene_tree->node,
+			view->current.x, view->current.y);
+	}
 	/*
 	 * Only floating views change output when moved. Non-floating
 	 * views (maximized/tiled/fullscreen) are tied to a particular

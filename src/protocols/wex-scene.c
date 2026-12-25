@@ -1039,6 +1039,14 @@ wex_scene_group_root(struct view *view)
 	return view;
 }
 
+bool
+wex_scene_places_view(struct view *view)
+{
+	struct wex_scene *scene = view->wex_foreign_frame ? view->wex_foreign_frame->scene : NULL;
+	return scene && scene->native == view && scene->frame->view &&
+		view->scene_tree->node.parent == scene->frame->view->scene_tree;
+}
+
 void
 wex_scene_view_moved(struct view *view)
 {

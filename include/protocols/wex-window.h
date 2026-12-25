@@ -219,6 +219,8 @@ struct wex_scene *wex_scene_create(struct wex_window *frame, struct view *native
 	const struct wlr_box *client, uint32_t configure_serial);
 void wex_scene_destroy(struct wex_scene *scene);
 void wex_scene_view_moved(struct view *view);
+/* the view is a hosted native: its node lies in the frame's, at the client box, and wex_scene_view_moved puts it there */
+bool wex_scene_places_view(struct view *view);
 struct view *wex_scene_group_root(struct view *view);
 struct view *wex_scene_native(struct wex_scene *scene);
 bool wex_foreign_request_state(struct view *native, uint32_t states, uint32_t value);
