@@ -37,7 +37,7 @@ PROTO_GEN_H = \
 PROTO_OBJS = $(PROTO_GEN_C:.c=.o)
 COMMON_OBJS = shm-common.o $(PROTO_OBJS)
 
-TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client shell-keys-client
+TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client shell-keys-client lock-drag-client
 
 all: $(TARGETS)
 
@@ -137,6 +137,9 @@ virtual-keyboard-unstable-v1-protocol.c: $(TOP_PROTOCOLS_DIR)/virtual-keyboard-u
 	$(WAYLAND_SCANNER) private-code $< $@
 
 warp-client: warp-client.o $(COMMON_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
+lock-drag-client: lock-drag-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 policy-client: policy-client.o $(COMMON_OBJS)

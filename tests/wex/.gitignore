@@ -15,3 +15,4 @@ geometry-source-client
 *-protocol.h
 output/
 shell-keys-client
+lock-drag-client
