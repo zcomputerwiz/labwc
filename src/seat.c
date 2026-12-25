@@ -862,6 +862,20 @@ seat_focus_override_begin(struct seat *seat, enum input_mode input_mode,
 
 	seat->server->input_mode = input_mode;
 
+	/*
+	 * A Windows program that loses the keyboard is no longer the active one
+	 * for Wine, and only Wine's own activation makes it that again. Windows
+	 * keeps the window active while it is dragged, so these keep the
+	 * keyboard; the keys pressed meanwhile end in keyboard.c.
+	 */
+	struct wlr_surface *focused = seat->seat->keyboard_state.focused_surface;
+	if (focused && (input_mode == LAB_INPUT_STATE_MOVE || input_mode == LAB_INPUT_STATE_RESIZE)
+			&& wex_client_is_privileged(wl_resource_get_client(focused->resource), seat->server)) {
+		wlr_seat_pointer_clear_focus(seat->seat);
+		cursor_set(seat, cursor_shape);
+		return;
+	}
+
 	seat->focus_override.surface = seat->seat->keyboard_state.focused_surface;
 	if (seat->focus_override.surface) {
 		seat->focus_override.surface_destroy.notify =
