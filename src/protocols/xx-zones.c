@@ -557,16 +557,22 @@ handle_zone_item_set_position(struct wl_client *client,
 	 * Wine follows. At a fractional scale its rounding makes requests of its own from the place before the last one; taken
 	 * in the middle of the drag, they put the window back there. */
 	struct view *view = item->view;
+	/* A place of an earlier step may also arrive just after the last size. It is not a wish for that place either. */
+	bool sent_back = view->mapped && was_told(item, x, y) &&
+		(being_resized(view) || (view_resize_ended_lately(view) && (x != item->x || y != item->y)));
 	if (view->mapped && view->wex_window && view->wex_window->scene &&
 			!wex_scene_server_decorated(view->wex_window->scene) &&
-			(view->server->grabbed_view == view || view->resize_ending)) {
+			(view->server->grabbed_view == view || view->resize_ending || sent_back)) {
 		item->refused = true;
 		xx_zone_item_v1_send_position_failed(resource);
+		if (!being_resized(view)) {
+			lab_zone_item_after_drag(view);   /* nothing else will tell the place it has */
+		}
 		return;
 	}
 	/* A program that is behind the mouse sends the places of the steps before back. They are answered in turn, as Wine
 	 * counts on (item_position), and move nothing: the place of the newest step comes with its size. */
-	if (view->mapped && being_resized(view) && was_told(item, x, y)) {
+	if (sent_back) {
 		xx_zone_item_v1_send_position(resource, x, y);
 		return;
 	}
