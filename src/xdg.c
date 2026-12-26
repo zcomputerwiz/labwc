@@ -617,6 +617,17 @@ static void
 xdg_toplevel_view_configure(struct view *view, struct wlr_box geo)
 {
 	uint32_t serial = 0;
+	struct wlr_xdg_toplevel *toplevel = xdg_toplevel_from_view(view);
+
+	/*
+	 * A maximized or fullscreen client takes its size from the configure.
+	 * After a client was slow to answer, view->pending is its old size
+	 * again (handle_configure_timeout), while wlroots still has the one
+	 * that was asked for: it would go out with the new state (BINT-119).
+	 */
+	bool other_size_scheduled = (view->fullscreen || view->maximized == VIEW_AXIS_BOTH)
+		&& (toplevel->scheduled.width != geo.width
+			|| toplevel->scheduled.height != geo.height);
 
 	/*
 	 * We do not need to send a configure request unless the size
@@ -625,8 +636,9 @@ xdg_toplevel_view_configure(struct view *view, struct wlr_box geo)
 	 * then we can just move the view directly.
 	 */
 	if (geo.width != view->pending.width
-			|| geo.height != view->pending.height) {
-		serial = wlr_xdg_toplevel_set_size(xdg_toplevel_from_view(view),
+			|| geo.height != view->pending.height
+			|| other_size_scheduled) {
+		serial = wlr_xdg_toplevel_set_size(toplevel,
 			geo.width, geo.height);
 	}
 
