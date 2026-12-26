@@ -260,6 +260,11 @@ struct view {
 	uint32_t pending_configure_serial;
 	/* a resize by the pointer is over, and this configure is its last one (interactive_cancel) */
 	bool resize_ending;
+	/* the configure with the newest size of an interactive resize */
+	uint32_t drag_configure_serial;
+	/* the edges of the last interactive resize, and when it was over (CLOCK_MONOTONIC, ms) */
+	uint32_t resized_edges;
+	uint64_t resize_ended;
 	struct wl_event_source *pending_configure_timeout;
 
 	struct ssd *ssd;
@@ -533,6 +538,17 @@ void view_close(struct view *view);
 void view_move_resize(struct view *view, struct wlr_box geo);
 /* the pointer sizes the view, or has just done so, and the client has not answered the last size yet */
 bool view_drag_size_pending(struct view *view);
+
+/**
+ * view_resize_ended() - note that an interactive resize is over now
+ * view_just_resized() - it was over a moment ago, and it was by this edge
+ *
+ * Wine can acknowledge the last size with a picture of the size before it and
+ * bring the last one after that. The opposite edge has to stay where it is then
+ * as well.
+ */
+void view_resize_ended(struct view *view);
+bool view_just_resized(struct view *view, uint32_t edge);
 void view_resize_relative(struct view *view,
 	int left, int right, int top, int bottom);
 void view_move_relative(struct view *view, int x, int y);

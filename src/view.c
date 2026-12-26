@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <strings.h>
+#include <time.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_security_context_v1.h>
@@ -623,6 +624,27 @@ view_drag_size_pending(struct view *view)
 	struct server *server = view->server;
 	return view->pending_configure_serial > 0 && (view->resize_ending ||
 		(server->grabbed_view == view && server->input_mode == LAB_INPUT_STATE_RESIZE));
+}
+
+static uint64_t
+monotonic_msec(void)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+void
+view_resize_ended(struct view *view)
+{
+	view->resize_ended = monotonic_msec();
+}
+
+bool
+view_just_resized(struct view *view, uint32_t edge)
+{
+	/* 300 ms: Wine takes the last size within ten, more under load */
+	return (view->resized_edges & edge) && monotonic_msec() - view->resize_ended < 300;
 }
 
 void

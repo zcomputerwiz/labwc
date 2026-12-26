@@ -47,6 +47,8 @@ struct resize_transaction {
 	struct wlr_box wine_client;      /* the client box as Wine asked for it (client follows the native's answer) */
 	bool test_stuck;                 /* test hook WEX_TEST_FRAME_STUCK: the wait after the timeout ignores the frame */
 	bool no_reply;                   /* a refused layout run by S2: Wine had its reply at the refusal (B2) */
+	uint32_t frame_serial;           /* the configure that asked the frame for its size; 0: not asked, a drag's newer one was on its way */
+	bool passed_by;                  /* the frame has a newer size of a drag: the layout ends without its time limit */
 	int frame_x, frame_y, frame_content_x, frame_content_y;
 	int native_content_x, native_content_y;
 	struct wlr_box native_geometry;   /* the native's window geometry that the retained picture has */
@@ -348,6 +350,19 @@ apply_ring(struct wex_scene *scene)
 
 static bool keep_for_layout(struct wex_scene *scene);
 
+/* The frame has answered the newest size of a drag, which was asked for after this layout's. */
+static bool
+frame_passed_by(struct wex_scene *scene)
+{
+	struct resize_transaction *resize = scene->resize;
+	struct view *view = scene->frame->view;
+	uint32_t drag = view->drag_configure_serial;
+	if (!drag || (int32_t)(xdg_surface_from_view(view)->current.configure_serial - drag) < 0) return false;
+	if (resize->frame_serial && (int32_t)(drag - resize->frame_serial) < 0) return false;
+	return abs(view->surface->current.width - resize->frame_width) > resize->extent_tolerance ||
+		abs(view->surface->current.height - resize->frame_height) > resize->extent_tolerance;
+}
+
 static void
 frame_committed(struct wl_listener *listener, void *data)
 {
@@ -357,6 +372,12 @@ frame_committed(struct wl_listener *listener, void *data)
 		if (scene->resize->automatic) {
 			scene->resize->frame_seen = true;
 			reconfigure_commit(scene);
+			/* the frame will not come to this layout's size: end it now, as its time limit would (the box is kept,
+			 * Wine's next layout has the newer size) */
+			if (scene->resize && !scene->resize->passed_by && frame_passed_by(scene)) {
+				scene->resize->passed_by = true;
+				wl_event_source_timer_update(scene->resize->timeout, 1);
+			}
 		}
 		resize_hold(scene);
 		if (scene->frame->view->output)
@@ -1306,8 +1327,9 @@ resize_timeout(void *data)
 	 * its answer (the requested box for an automatic one, the original for a rollback) and the group is kept with the
 	 * size the native has (BINT-3); dropping it hid the frame. */
 	struct wlr_surface *frame_surface = scene->frame->view->surface;
-	wlr_log(WLR_ERROR, "wex: layout transaction timed out (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
+	wlr_log(WLR_ERROR, "wex: layout transaction %s (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
 		"%dx%d for %dx%d; client %d,%d %dx%d); continuing without the missing answer",
+		scene->resize->passed_by ? "passed by a drag" : "timed out",
 		scene->resize->acknowledged, scene->resize->ready,
 		scene->native->current.width, scene->native->current.height, scene->resize->frame_seen,
 		frame_surface ? frame_surface->current.width : 0, frame_surface ? frame_surface->current.height : 0,
@@ -1617,7 +1639,7 @@ reconfigure_commit(struct wex_scene *scene)
 				abs(surface->current.height - resize->frame_height) > resize->extent_tolerance) {
 			/* the frame has to change size: wait for its next commit at the new size */
 			resize->frame_seen = false;
-			wlr_xdg_toplevel_set_size(xdg_surface_from_view(scene->frame->view)->toplevel,
+			resize->frame_serial = wlr_xdg_toplevel_set_size(xdg_surface_from_view(scene->frame->view)->toplevel,
 				resize->frame_width, resize->frame_height);
 			if (scene->frame->view->output) wlr_output_schedule_frame(scene->frame->view->output->wlr_output);
 			return;
@@ -1781,7 +1803,7 @@ scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_bo
 	 * Not while the pointer sizes the frame and a newer size is on its way: this layout belongs to an earlier step, and
 	 * its size would take the newer one back. Wine's next request has the newer one. */
 	if (!view_drag_size_pending(frame->view)) {
-		wlr_xdg_toplevel_set_size(xdg_surface_from_view(frame->view)->toplevel,
+		resize->frame_serial = wlr_xdg_toplevel_set_size(xdg_surface_from_view(frame->view)->toplevel,
 			resize->frame_width, resize->frame_height);
 	}
 	struct wlr_box geometry = {0};

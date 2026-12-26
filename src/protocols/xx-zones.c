@@ -499,6 +499,8 @@ handle_zone_item_set_position(struct wl_client *client,
 	item->pending_x = x;
 	item->pending_y = y;
 	item->view->zone_positioned = true;
+	/* a place of its own right after a drag: the next size does not keep the other edge (view_just_resized) */
+	item->view->resized_edges = 0;
 
 	if (item->view->mapped) {
 		struct border margin = ssd_get_margin(item->view->ssd);

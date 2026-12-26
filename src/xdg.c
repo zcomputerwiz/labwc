@@ -317,6 +317,9 @@ handle_commit(struct wl_listener *listener, void *data)
 		assert(view->pending_configure_timeout);
 		wl_event_source_remove(view->pending_configure_timeout);
 		view->pending_configure_serial = 0;
+		if (view->resize_ending) {
+			view_resize_ended(view);
+		}
 		view->resize_ending = false;
 		view->pending_configure_timeout = NULL;
 		update_required = true;
@@ -378,6 +381,9 @@ handle_configure_timeout(void *data)
 
 	wl_event_source_remove(view->pending_configure_timeout);
 	view->pending_configure_serial = 0;
+	if (view->resize_ending) {
+		view_resize_ended(view);
+	}
 	view->resize_ending = false;
 	view->pending_configure_timeout = NULL;
 
@@ -424,6 +430,9 @@ static void
 set_pending_configure_serial(struct view *view, uint32_t serial)
 {
 	view->pending_configure_serial = serial;
+	if (view->server->grabbed_view == view && view->server->input_mode == LAB_INPUT_STATE_RESIZE) {
+		view->drag_configure_serial = serial;
+	}
 	if (!view->pending_configure_timeout) {
 		view->pending_configure_timeout =
 			wl_event_loop_add_timer(view->server->wl_event_loop,
