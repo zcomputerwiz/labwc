@@ -509,6 +509,24 @@ handle_zone_item_set_position(struct wl_client *client,
 	item->pending_y = y;
 	item->view->zone_positioned = true;
 
+	/*
+	 * A maximized window has its output's place, and only goes to another
+	 * output: the one the point is on. Its size is that of the old one.
+	 */
+	if (item->view->mapped && item->view->maximized == VIEW_AXIS_BOTH
+			&& !item->view->fullscreen && item->zone->desktop_wide
+			&& !(item->view->wex_window && item->view->wex_window->scene
+				&& wex_scene_server_decorated(item->view->wex_window->scene))) {
+		struct output *goal = output_nearest_to(item->manager->server,
+			out_box.x + x, out_box.y + y);
+		item->has_pending_pos = false;
+		if (output_is_usable(goal) && goal != item->view->output) {
+			view_move_to_output(item->view, goal);
+		}
+		xx_zone_item_v1_send_position(resource, x, y);
+		return;
+	}
+
 	if (item->view->mapped) {
 		/* Shown maximized first and restored now, its size comes with its next picture. */
 		item->placed_unsized = wlr_box_empty(&item->view->pending);
