@@ -382,6 +382,8 @@ handle_configure_timeout(void *data)
 
 	wl_event_source_remove(view->pending_configure_timeout);
 	view->pending_configure_serial = 0;
+	bool resized = view->resize_ending || (view->server->grabbed_view == view
+		&& view->server->input_mode == LAB_INPUT_STATE_RESIZE);
 	if (view->resize_ending) {
 		view_resize_ended(view);
 	}
@@ -389,7 +391,14 @@ handle_configure_timeout(void *data)
 	view->pending_configure_timeout = NULL;
 
 	bool empty_pending = wlr_box_empty(&view->pending);
-	if (empty_pending || view->pending.x != view->current.x
+	if (resized && !empty_pending) {
+		/*
+		 * It is sized by the pointer: the desired position goes with
+		 * the desired size. With the size it still has, the edge that
+		 * is not dragged stays where it is.
+		 */
+		view_impl_apply_geometry(view, view->current.width, view->current.height);
+	} else if (empty_pending || view->pending.x != view->current.x
 			|| view->pending.y != view->current.y) {
 		/*
 		 * This is a pending move + resize and the client is
@@ -435,6 +444,9 @@ set_pending_configure_serial(struct view *view, uint32_t serial)
 	if (view->server->grabbed_view == view && view->server->input_mode == LAB_INPUT_STATE_RESIZE) {
 		view->drag_configure_serial = serial;
 		view->drag_box = view->pending;
+		unsigned int i = view->drag_size_count++ % ARRAY_SIZE(view->drag_sizes);
+		view->drag_sizes[i].width = view->pending.width;
+		view->drag_sizes[i].height = view->pending.height;
 	} else {
 		/* somebody else's size (maximized, placed by the shell): the drag is over */
 		view->resize_ending = false;

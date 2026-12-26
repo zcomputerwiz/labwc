@@ -305,7 +305,8 @@ handle_zone_manager_get_zone_from_handle(struct wl_client *client,
 static bool
 being_resized(struct view *view)
 {
-	return view->resize_ending || (view->server->grabbed_view == view
+	/* also while the client has acknowledged the last size, but still shows an older one */
+	return view->resize_ending || view_just_resized(view, view->resized_edges) || (view->server->grabbed_view == view
 		&& view->server->input_mode == LAB_INPUT_STATE_RESIZE);
 }
 

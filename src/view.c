@@ -653,6 +653,18 @@ view_has_drag_size(struct view *view, int width, int height)
 	return abs(width - view->drag_box.width) <= 1 && abs(height - view->drag_box.height) <= 1;
 }
 
+bool
+view_is_behind_drag(struct view *view)
+{
+	for (unsigned int i = 0; i < MIN(view->drag_size_count, ARRAY_SIZE(view->drag_sizes)); i++) {
+		if (abs(view->current.width - view->drag_sizes[i].width) <= 1
+				&& abs(view->current.height - view->drag_sizes[i].height) <= 1) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void
 view_move_resize(struct view *view, struct wlr_box geo)
 {
