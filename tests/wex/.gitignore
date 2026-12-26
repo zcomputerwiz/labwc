@@ -17,3 +17,5 @@ output/
 shell-keys-client
 lock-drag-client
 consent-client
+late-place-client
+output-late-place/
