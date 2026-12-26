@@ -839,6 +839,10 @@ wex_view_output_changed(struct view *view)
 {
 	if (view && view->wex_window) {
 		restack_shell(view->wex_window);
+		/* a bar takes the room it reserves along to its new output */
+		if (view->wex_window->exclusive_size > 0) {
+			output_update_all_usable_areas(view->server, false);
+		}
 	}
 }
 
