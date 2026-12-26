@@ -713,9 +713,11 @@ native_committed(struct wl_listener *listener, void *data)
 		if (xdg && (int32_t)(xdg->current.configure_serial - scene->await_native_serial) < 0) return;
 		await_native_end(scene, true, true, "answered the kept layout");
 	}
+	/* also a native that has drawn its own frame from the start: it is hosted like that (wex_scene_hostable), and the frame
+	 * lays it out for full screen. One that takes its decoration over later is not at its answer; the group ends below. */
 	if (scene->resize && native->surface->buffer &&
 			view_get_ssd_mode(native) == LAB_SSD_MODE_NONE &&
-			native->ssd_preference != LAB_SSD_PREF_CLIENT) {
+			!(native->ssd_preference == LAB_SSD_PREF_CLIENT && scene->restore_decor != LAB_SSD_MODE_NONE)) {
 		resize_native_committed(scene);
 		resize_hold(scene);
 		if (native->output) wlr_output_schedule_frame(native->output->wlr_output);
