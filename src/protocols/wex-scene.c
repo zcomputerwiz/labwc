@@ -915,10 +915,10 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 			view_minimize(native, true);
 		}
 	}
-	/* A group that is made again while its frame is maximized or full screen: the native has "maximized" from the frame,
-	 * not from itself, and keeps it. */
-	bool frame_fills = view->fullscreen || view->maximized != VIEW_AXIS_NONE;
-	if (frame_fills) {
+	/* A group that is made again: the native may have "maximized" from the frame, not from itself. It is no request then,
+	 * and the frame may have changed since; the native is told below. */
+	bool tell_state = view->fullscreen || view->maximized != VIEW_AXIS_NONE || native->maximized_by_frame;
+	if (tell_state) {
 		handover &= ~2u;
 	}
 	if (handover & 1) {
@@ -938,9 +938,15 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	wlr_scene_node_set_enabled(&view->scene_tree->node, true);
 	apply_ring(scene);
 	wex_surface_voter_attach(&scene->voter, frame->manager->server->scene, native_root, view->surface);
-	/* the frame tells its state when it changes (view_maximize, view_set_fullscreen), and this one has changed before */
-	if (frame_fills) {
+	/* the frame tells its state when it changes, and this one has changed before */
+	if (tell_state) {
 		view_tell_hosted_state(view, native, wex_scene_server_decorated(scene));
+		/* restored while there was no group: the size asked last is still the maximized one, and a client that is behind
+		 * would answer with it */
+		struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(native->surface);
+		if (xdg && xdg->toplevel && !view->fullscreen && view->maximized == VIEW_AXIS_NONE) {
+			wlr_xdg_toplevel_set_size(xdg->toplevel, client->width, client->height);
+		}
 	}
 	if (handover) {
 		wex_foreign_request_state(native, handover, 1);
@@ -1771,9 +1777,13 @@ scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_bo
 	resize->frame_height = client->y + client->height + resize->frame_bottom;
 	/* A maximized frame still needs an xdg configure in the new logical
 	 * coordinate space. Otherwise Wine correctly refuses to commit a buffer
-	 * smaller than the old maximized configure, so neither root can publish. */
-	wlr_xdg_toplevel_set_size(xdg_surface_from_view(frame->view)->toplevel,
-		resize->frame_width, resize->frame_height);
+	 * smaller than the old maximized configure, so neither root can publish.
+	 * Not while the pointer sizes the frame and a newer size is on its way: this layout belongs to an earlier step, and
+	 * its size would take the newer one back. Wine's next request has the newer one. */
+	if (!view_drag_size_pending(frame->view)) {
+		wlr_xdg_toplevel_set_size(xdg_surface_from_view(frame->view)->toplevel,
+			resize->frame_width, resize->frame_height);
+	}
 	struct wlr_box geometry = {0};
 	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
 	resize->requested = (struct wlr_box){

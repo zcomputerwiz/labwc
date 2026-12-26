@@ -317,6 +317,7 @@ handle_commit(struct wl_listener *listener, void *data)
 		assert(view->pending_configure_timeout);
 		wl_event_source_remove(view->pending_configure_timeout);
 		view->pending_configure_serial = 0;
+		view->resize_ending = false;
 		view->pending_configure_timeout = NULL;
 		update_required = true;
 	}
@@ -377,6 +378,7 @@ handle_configure_timeout(void *data)
 
 	wl_event_source_remove(view->pending_configure_timeout);
 	view->pending_configure_serial = 0;
+	view->resize_ending = false;
 	view->pending_configure_timeout = NULL;
 
 	bool empty_pending = wlr_box_empty(&view->pending);
@@ -481,7 +483,11 @@ handle_request_move(struct wl_listener *listener, void *data)
 	struct view *view = wl_container_of(listener, view, request_move);
 	if (view == view->server->seat.pressed.view) {
 		/* a hosted client is where its frame is: the frame is dragged, and takes it along */
-		interactive_begin(wex_scene_group_root(view), LAB_INPUT_STATE_MOVE, 0);
+		struct view *root = wex_scene_group_root(view);
+		if (root != view && root->maximized != VIEW_AXIS_NONE) {
+			return;   /* as on Windows, and as in the X11 session: a maximized window is not moved */
+		}
+		interactive_begin(root, LAB_INPUT_STATE_MOVE, 0);
 	}
 }
 
@@ -546,6 +552,7 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 	if (!view->mapped && !view->output) {
 		view_set_output(view, output_nearest_to_cursor(view->server));
 	}
+	view->maximized_by_frame = false;   /* its own request, also when it changes nothing */
 	view_maximize(view, maximized ? VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
 		/*store_natural_geometry*/ true);
 }

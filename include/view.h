@@ -214,6 +214,8 @@ struct view {
 	/* BINT-34: the client asked to be minimized before its first map. It maps as an ordinary window that is not focused;
 	 * the shell hosting it is handed the minimize with the group (wex_scene_create), as a native's full screen is */
 	bool born_minimized;
+	/* in a hosted group: "maximized" is the frame's state, passed on (view_tell_hosted_state), not a request of its own */
+	bool maximized_by_frame;
 	bool tearing_hint;
 	enum three_state force_tearing;
 	bool visible_on_all_workspaces;
@@ -256,6 +258,8 @@ struct view {
 
 	/* used by xdg-shell views */
 	uint32_t pending_configure_serial;
+	/* a resize by the pointer is over, and this configure is its last one (interactive_cancel) */
+	bool resize_ending;
 	struct wl_event_source *pending_configure_timeout;
 
 	struct ssd *ssd;
@@ -527,6 +531,8 @@ void view_close(struct view *view);
  * For move only, use view_move()
  */
 void view_move_resize(struct view *view, struct wlr_box geo);
+/* the pointer sizes the view, or has just done so, and the client has not answered the last size yet */
+bool view_drag_size_pending(struct view *view);
 void view_resize_relative(struct view *view,
 	int left, int right, int top, int bottom);
 void view_move_relative(struct view *view, int x, int y);

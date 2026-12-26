@@ -617,6 +617,14 @@ view_moved(struct view *view)
 	wex_scene_view_moved(view);
 }
 
+bool
+view_drag_size_pending(struct view *view)
+{
+	struct server *server = view->server;
+	return view->pending_configure_serial > 0 && (view->resize_ending ||
+		(server->grabbed_view == view && server->input_mode == LAB_INPUT_STATE_RESIZE));
+}
+
 void
 view_move_resize(struct view *view, struct wlr_box geo)
 {
@@ -1371,6 +1379,8 @@ view_apply_special_geometry(struct view *view)
 	}
 }
 
+static void tell_hosted_maximized(struct view *native, enum view_axis maximized);
+
 /* For internal use only. Does not update geometry. */
 static void
 set_maximized(struct view *view, enum view_axis maximized)
@@ -1380,6 +1390,7 @@ set_maximized(struct view *view, enum view_axis maximized)
 	}
 
 	view->maximized = maximized;
+	view->maximized_by_frame = false;
 	wl_signal_emit_mutable(&view->events.maximized, NULL);
 
 	/*
@@ -1388,6 +1399,20 @@ set_maximized(struct view *view, enum view_axis maximized)
 	 * up using an outdated ssd->margin to calculate offsets.
 	 */
 	ssd_update_margin(view->ssd);
+
+	/* Every change of a frame passes here: by request, by a snap, by pulling a maximized window down. */
+	if (view->wex_window && view->wex_window->scene) {
+		tell_hosted_maximized(wex_scene_native(view->wex_window->scene), maximized);
+	}
+}
+
+static void
+tell_hosted_maximized(struct view *native, enum view_axis maximized)
+{
+	if (native->maximized != maximized) {
+		set_maximized(native, maximized);
+	}
+	native->maximized_by_frame = maximized != VIEW_AXIS_NONE;
 }
 
 /*
@@ -1480,12 +1505,7 @@ view_maximize(struct view *view, enum view_axis axis,
 	if (view->wex_window && view->wex_window->scene &&
 			wex_scene_server_decorated(view->wex_window->scene)) {
 		set_maximized(view, axis);
-		set_maximized(wex_scene_native(view->wex_window->scene), axis);
 		return;
-	}
-	/* a native that draws its own frame hides its shadow while it is maximized */
-	if (view->wex_window && view->wex_window->scene) {
-		set_maximized(wex_scene_native(view->wex_window->scene), axis);
 	}
 
 	view_set_shade(view, false);
@@ -1780,7 +1800,7 @@ view_tell_hosted_state(struct view *frame, struct view *native, bool server_deco
 {
 	/* the hosted native fills its box with its frame, as it does maximized (view_maximize): not in full screen of its
 	 * own, it would only be told to cover the monitor; as a plain floating toplevel it snaps to its increments */
-	set_maximized(native, frame->fullscreen && server_decorated ? VIEW_AXIS_BOTH : frame->maximized);
+	tell_hosted_maximized(native, frame->fullscreen && server_decorated ? VIEW_AXIS_BOTH : frame->maximized);
 	/* The native's xdg full-screen bit mirrors the frame's, whichever route made it (BINT-24): a toolkit's F11 sets or
 	 * unsets by the state in its last configure. One that draws its own frame hides its title bar and its shadow by it.
 	 * State only: native->fullscreen stays false, and no geometry changes. */

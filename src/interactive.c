@@ -292,6 +292,8 @@ interactive_cancel(struct view *view)
 		view->impl->set_resizing(view, false);
 	}
 
+	/* the last size of the drag is still on its way */
+	view->resize_ending = view->server->input_mode == LAB_INPUT_STATE_RESIZE && view->pending_configure_serial > 0;
 	view->server->grabbed_view = NULL;
 
 	/* Restore keyboard/pointer focus */

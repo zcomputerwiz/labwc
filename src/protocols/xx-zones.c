@@ -484,6 +484,17 @@ handle_zone_item_set_position(struct wl_client *client,
 		return;
 	}
 
+	/* The frame of a client that draws its own one is dragged here (handle_request_move, handle_request_resize), and
+	 * Wine follows. At a fractional scale its rounding makes requests of its own from the place before the last one; taken
+	 * in the middle of the drag, they put the window back there. */
+	struct view *view = item->view;
+	if (view->mapped && view->wex_window && view->wex_window->scene &&
+			!wex_scene_server_decorated(view->wex_window->scene) &&
+			(view->server->grabbed_view == view || view->resize_ending)) {
+		xx_zone_item_v1_send_position_failed(resource);
+		return;
+	}
+
 	item->has_pending_pos = true;
 	item->pending_x = x;
 	item->pending_y = y;
