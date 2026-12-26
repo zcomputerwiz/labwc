@@ -6,6 +6,8 @@
  *   50 ms after the last size   an answer that is late: the window stays
  *   400 ms after it             a wish: the window goes there
  *   50 ms after a drag of the title that follows later: a wish as well, the places are those of a resize long over
+ * This goes through the answer to a client without a frame of its own. The refusal for one that draws its own frame is covered by
+ * WineExplorer's scripts/wexbuild-root/wayland-own-frame.sh, KIND=scaled.
  * Where the window is, is seen by the pointer: its place in the surface, moved to a known point of the screen.
  *
  * usage: late-place-client [SOCKET]     exit status 0 when all is right
