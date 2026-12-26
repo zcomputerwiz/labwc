@@ -37,7 +37,7 @@ PROTO_GEN_H = \
 PROTO_OBJS = $(PROTO_GEN_C:.c=.o)
 COMMON_OBJS = shm-common.o $(PROTO_OBJS)
 
-TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client shell-keys-client
+TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client late-place-client shell-keys-client
 
 all: $(TARGETS)
 
@@ -104,6 +104,9 @@ shm-common.o: shm-common.c shm-common.h $(PROTO_GEN_H)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 zone-orphan-client: zone-orphan-client.o $(COMMON_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
+late-place-client: late-place-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 zone-cycles-client: zone-cycles-client.o xx-zones-v1-protocol.o xdg-shell-protocol.o

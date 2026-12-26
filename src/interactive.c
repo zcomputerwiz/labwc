@@ -317,7 +317,9 @@ interactive_cancel(struct view *view)
 	view->resized_edges = view->server->input_mode == LAB_INPUT_STATE_RESIZE && !wlr_box_empty(&view->drag_box)
 		&& !view_has_drag_size(view, view->current.width, view->current.height)
 		? view->server->resize_edges : 0;
-	view_resize_ended(view);
+	if (view->server->input_mode == LAB_INPUT_STATE_RESIZE) {
+		view_resize_ended(view);
+	}
 	view->server->grabbed_view = NULL;
 	lab_zone_item_after_drag(view);
 

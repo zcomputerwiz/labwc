@@ -15,3 +15,5 @@ geometry-source-client
 *-protocol.h
 output/
 shell-keys-client
+late-place-client
+output-late-place/

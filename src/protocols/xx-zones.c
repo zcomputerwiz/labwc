@@ -545,9 +545,7 @@ handle_zone_item_set_position(struct wl_client *client,
 			(view->server->grabbed_view == view || view->resize_ending || sent_back)) {
 		item->refused = true;
 		xx_zone_item_v1_send_position_failed(resource);
-		if (!being_resized(view)) {
-			lab_zone_item_after_drag(view);   /* nothing else will tell the place it has */
-		}
+		lab_zone_item_after_drag(view);   /* after the last size nothing else will tell the place it has */
 		return;
 	}
 	/* A program that is behind the mouse sends the places of the steps before back. They are answered in turn, as Wine
