@@ -575,6 +575,8 @@ void view_set_untiled(struct view *view);
 void view_maximize(struct view *view, enum view_axis axis,
 	bool store_natural_geometry);
 void view_set_fullscreen(struct view *view, bool fullscreen);
+/* tells the client in a hosted group the maximized and full-screen state of its frame; the geometry stays */
+void view_tell_hosted_state(struct view *frame, struct view *native, bool server_decorated);
 void view_toggle_maximize(struct view *view, enum view_axis axis);
 bool view_wants_decorations(struct view *view);
 void view_toggle_decorations(struct view *view);

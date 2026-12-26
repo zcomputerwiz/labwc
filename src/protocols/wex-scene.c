@@ -915,6 +915,12 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 			view_minimize(native, true);
 		}
 	}
+	/* A group that is made again while its frame is maximized or full screen: the native has "maximized" from the frame,
+	 * not from itself, and keeps it. */
+	bool frame_fills = view->fullscreen || view->maximized != VIEW_AXIS_NONE;
+	if (frame_fills) {
+		handover &= ~2u;
+	}
 	if (handover & 1) {
 		view_set_fullscreen(native, false);
 	}
@@ -932,6 +938,10 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	wlr_scene_node_set_enabled(&view->scene_tree->node, true);
 	apply_ring(scene);
 	wex_surface_voter_attach(&scene->voter, frame->manager->server->scene, native_root, view->surface);
+	/* the frame tells its state when it changes (view_maximize, view_set_fullscreen), and this one has changed before */
+	if (frame_fills) {
+		view_tell_hosted_state(view, native, wex_scene_server_decorated(scene));
+	}
 	if (handover) {
 		wex_foreign_request_state(native, handover, 1);
 	}
