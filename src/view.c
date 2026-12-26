@@ -1477,6 +1477,10 @@ view_maximize(struct view *view, enum view_axis axis,
 		set_maximized(wex_scene_native(view->wex_window->scene), axis);
 		return;
 	}
+	/* a native that draws its own frame hides its shadow while it is maximized */
+	if (view->wex_window && view->wex_window->scene) {
+		set_maximized(wex_scene_native(view->wex_window->scene), axis);
+	}
 
 	view_set_shade(view, false);
 
@@ -1788,14 +1792,16 @@ view_set_fullscreen(struct view *view, bool fullscreen)
 	}
 
 	set_fullscreen(view, fullscreen);
-	if (view->wex_window && view->wex_window->scene &&
-			wex_scene_server_decorated(view->wex_window->scene)) {
+	if (view->wex_window && view->wex_window->scene) {
 		/* the hosted native fills its box with its frame, as it does maximized (view_maximize): not in full screen of its
 		 * own, it would only be told to cover the monitor; as a plain floating toplevel it snaps to its increments */
 		struct view *native = wex_scene_native(view->wex_window->scene);
-		set_maximized(native, fullscreen ? VIEW_AXIS_BOTH : view->maximized);
+		if (wex_scene_server_decorated(view->wex_window->scene)) {
+			set_maximized(native, fullscreen ? VIEW_AXIS_BOTH : view->maximized);
+		}
 		/* The native's xdg full-screen bit mirrors the frame's, whichever route made it (BINT-24): a toolkit's F11 sets or
-		 * unsets by the state in its last configure. State only: native->fullscreen stays false, and no geometry changes. */
+		 * unsets by the state in its last configure. One that draws its own frame hides its title bar and its shadow by it.
+		 * State only: native->fullscreen stays false, and no geometry changes. */
 		if (native->impl->set_fullscreen) {
 			native->impl->set_fullscreen(native, fullscreen);
 		}
