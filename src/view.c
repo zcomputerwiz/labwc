@@ -707,6 +707,12 @@ struct view_size_hints
 view_get_size_hints(struct view *view)
 {
 	assert(view);
+	/* The frame of a hosted native that draws its own is as large as the native, whose limits count. Wine's window has
+	 * no sizing border there, so its driver declares the present size as the only one. */
+	if (view->wex_window && view->wex_window->scene &&
+			!wex_scene_server_decorated(view->wex_window->scene)) {
+		view = wex_scene_native(view->wex_window->scene);
+	}
 	if (view->impl->get_size_hints) {
 		return view->impl->get_size_hints(view);
 	}

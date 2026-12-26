@@ -480,7 +480,8 @@ handle_request_move(struct wl_listener *listener, void *data)
 	 */
 	struct view *view = wl_container_of(listener, view, request_move);
 	if (view == view->server->seat.pressed.view) {
-		interactive_begin(view, LAB_INPUT_STATE_MOVE, 0);
+		/* a hosted client is where its frame is: the frame is dragged, and takes it along */
+		interactive_begin(wex_scene_group_root(view), LAB_INPUT_STATE_MOVE, 0);
 	}
 }
 
@@ -498,7 +499,7 @@ handle_request_resize(struct wl_listener *listener, void *data)
 	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct view *view = wl_container_of(listener, view, request_resize);
 	if (view == view->server->seat.pressed.view) {
-		interactive_begin(view, LAB_INPUT_STATE_RESIZE, event->edges);
+		interactive_begin(wex_scene_group_root(view), LAB_INPUT_STATE_RESIZE, event->edges);
 	}
 }
 
