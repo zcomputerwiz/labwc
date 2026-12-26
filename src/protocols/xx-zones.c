@@ -448,6 +448,24 @@ static const struct xx_zone_v1_interface zone_impl = {
 	.remove_item = handle_zone_remove_item,
 };
 
+/*
+ * The output for a place in a zone: the one nearest to the middle of the window
+ * there, or to its corner while its size is not known. A desktop-wide zone has
+ * a home output, which says nothing about where the window is.
+ */
+static struct output *
+output_for_place(struct lab_zone_item *item, int x, int y)
+{
+	struct wlr_box *size = &item->view->pending;
+	bool sized = !wlr_box_empty(size);
+	if (!item->zone->desktop_wide) {
+		return item->zone->output;
+	}
+	return output_nearest_to(item->manager->server,
+		x + (sized ? size->width / 2 : 0),
+		y + (sized ? size->height / 2 : 0));
+}
+
 static void
 handle_zone_item_set_position(struct wl_client *client,
 		struct wl_resource *resource,
@@ -498,7 +516,7 @@ handle_zone_item_set_position(struct wl_client *client,
 		int target_x = out_box.x + x + margin.left;
 		int target_y = out_box.y + y + margin.top;
 
-		view_set_output(item->view, output);
+		view_set_output(item->view, output_for_place(item, target_x, target_y));
 		view_move(item->view, target_x, target_y);
 
 		item->x = x;
@@ -540,13 +558,11 @@ lab_zone_item_choose_output(struct lab_zone_item *item)
 		return;
 	}
 
-	struct wlr_output_layout *layout = item->manager->server->output_layout;
 	struct wlr_box out_box = { 0 };
-	wlr_output_layout_get_box(layout, item->zone->output->wlr_output, &out_box);
-	struct wlr_output *wlr_output = wlr_output_layout_output_at(layout,
+	wlr_output_layout_get_box(item->manager->server->output_layout,
+		item->zone->output->wlr_output, &out_box);
+	struct output *output = output_for_place(item,
 		out_box.x + item->pending_x, out_box.y + item->pending_y);
-	struct output *output = wlr_output
-		? output_from_wlr_output(item->manager->server, wlr_output) : NULL;
 	if (output_is_usable(output)) {
 		view_set_output(item->view, output);
 	}
