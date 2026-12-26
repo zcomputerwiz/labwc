@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include "common/mem.h"
+#include "input/ime.h"
 #include "labwc.h"
 #include "node.h"
 #include "protocols/wex-exclusive.h"
@@ -337,6 +338,9 @@ handle_new_session_lock(struct wl_listener *listener, void *data)
 	/* During a drag seat_focus_surface() does nothing, and a Windows program has the keyboard then. */
 	interactive_stop(manager->server);
 	seat_focus_surface(&manager->server->seat, NULL);
+	/* the consent prompt keeps the keyboard there, and would have it behind the lock until the lock shows itself */
+	wlr_seat_keyboard_clear_focus(manager->server->seat.seat);
+	input_method_relay_set_focus(manager->server->seat.input_method_relay, NULL);
 
 	struct output *output;
 	wl_list_for_each(output, &manager->server->outputs, link) {

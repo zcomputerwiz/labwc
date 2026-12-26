@@ -473,6 +473,7 @@ place_views_of(struct wex_exclusive *exclusive, struct wl_client *client)
 			if (view->wex_window) {
 				/* no picture of it in the taskbar's previews */
 				wex_window_drop_thumbnails(view->wex_window);
+				wex_window_drop_foreign_content(view->wex_window);
 			}
 		}
 	}

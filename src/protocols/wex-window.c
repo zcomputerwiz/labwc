@@ -1056,6 +1056,9 @@ handle_wex_window_activate(struct wl_client *client,
 	if (!win || !win->view) {
 		return;
 	}
+	if (!wex_exclusive_allows_view(win->view)) {
+		return;   /* covered by the consent prompt: not even the active window changes */
+	}
 
 	if (win->view->minimized) {
 		view_minimize(win->view, false);
@@ -1080,6 +1083,14 @@ find_window_handle(struct wex_window_manager *manager, const char *handle)
         if (win->view && !strcmp(win->handle, handle)) return win;
     }
     return NULL;
+}
+
+/* nobody else changes how the consent prompt looks */
+static bool
+is_foreign_prompt(struct wex_window *win, struct wl_client *client)
+{
+	return win->view && wex_exclusive_is_holder_view(win->view)
+		&& wl_resource_get_client(win->resource) != client;
 }
 
 struct wex_surface_effects_state {
@@ -1609,8 +1620,7 @@ static void render_set_parent(struct wl_client *client, struct wl_resource *reso
 		x >= -65536 && x <= 65536 && y >= -65536 && y <= 65536)
 		parent = find_window_handle(render->manager, handle);
 	/* nobody else draws into the consent prompt */
-	if (parent && parent->view && wex_exclusive_is_holder_view(parent->view) &&
-		wl_resource_get_client(parent->resource) != client)
+	if (parent && is_foreign_prompt(parent, client))
 		parent = NULL;
 	if (!parent || !parent->view || !parent->view->surface) {
 		render_detach(render);
@@ -1661,6 +1671,15 @@ static void handle_manager_get_render_surface(struct wl_client *client, struct w
 	render->surface_destroy.notify = render_surface_destroy;
 	wl_signal_add(&surface->events.destroy, &render->surface_destroy);
 	wl_list_insert(manager->render_surfaces.prev, &render->link);
+}
+
+/* what others drew into a window before it became the consent prompt's */
+void wex_window_drop_foreign_content(struct wex_window *parent)
+{
+	struct wex_render_surface *render;
+	wl_list_for_each(render, &parent->manager->render_surfaces, link)
+		if (render->parent == parent && wl_resource_get_client(render->resource) != wl_resource_get_client(parent->resource))
+			render_detach(render);
 }
 
 static void drop_render_children(struct wex_window *parent)
@@ -3370,7 +3389,7 @@ handle_manager_set_effects(struct wl_client *client,
 		return;
 	}
 	struct wex_window *win = find_window_handle(manager, handle);
-	if (!win) {
+	if (!win || is_foreign_prompt(win, client)) {
 		return;
 	}
 
@@ -3418,7 +3437,7 @@ handle_manager_set_material(struct wl_client *client,
 		return;
 	}
 	struct wex_window *win = find_window_handle(manager, handle);
-	if (!win) {
+	if (!win || is_foreign_prompt(win, client)) {
 		return;
 	}
 	if (lum_y > 255) lum_y = 255;

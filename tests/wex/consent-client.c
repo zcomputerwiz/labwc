@@ -473,6 +473,43 @@ find(uint32_t color, int box[4])
 	return box[2] >= 0;
 }
 
+/* ---- the shell in other programs' windows ---- */
+
+static void
+window_handle(void *data, struct wex_window_v1 *window, const char *handle)
+{
+	snprintf(data, 33, "%s", handle);
+}
+
+static const struct wex_window_v1_listener window_listener = { .handle = window_handle };
+
+static void
+get_handle(struct wex_window_obj *window, struct client *client, char handle[33])
+{
+	handle[0] = 0;
+	window->wex_win = wex_window_manager_v1_get_window(client->manager, window->xdg_toplevel);
+	wex_window_v1_add_listener(window->wex_win, &window_listener, handle);
+	sync_all();
+}
+
+struct thumbnail_record {
+	char dest[32], src[32];
+	uint32_t flags, opacity;
+	int32_t dest_rect[4], source_rect[4];
+};
+
+static void
+set_thumbnail(const char *dest, const char *source)
+{
+	struct thumbnail_record record = { .flags = WEX_WINDOW_MANAGER_V1_THUMBNAIL_FLAGS_VISIBLE, .opacity = 255,
+		.dest_rect = { 10, 10, 60, 35 } };
+	memcpy(record.dest, dest, 32);
+	memcpy(record.src, source, 32);
+	struct wl_array records = { .size = sizeof(record), .alloc = sizeof(record), .data = &record };
+	wex_window_manager_v1_set_thumbnails(shell.manager, &records);
+	sync_all();
+}
+
 /* ---- the input method and the text field ---- */
 
 static int method_active, method_keys, text_entered, prompt_text_entered;
@@ -968,8 +1005,46 @@ input(const char *outer_socket)
 	let_go(&hold);
 	expect_letter("the first one lets go", &prompt2);
 	check(!find(red, at) || !find(blue, cover), "and is covered itself");
+
+	/* While it is a window like any other, the shell draws into it, and shows a thumbnail of it in a window of its own. The
+	 * second prompt still has the screen, so all of it has half of its colours. */
+	const uint32_t teal = 0x208080, dimmed_teal = 0x104040, dimmed_red = 0x601010, magenta = 0xa000a0, dimmed_magenta = 0x500050;
+	struct wex_window_obj shell_window;
+	struct wex_buffer content_buffer;
+	char prompt_handle[33], shell_handle[33];
+	show(&shell_window, &shell, 400, 300, 0xff000000 | teal);
+	get_handle(&shell_window, &shell, shell_handle);
+	get_handle(&prompt_window, &prompt, prompt_handle);
+	struct wl_surface *content = wl_compositor_create_surface(shell.ctx.compositor);
+	struct wex_render_surface_v1 *render = wex_window_manager_v1_get_render_surface(shell.manager, content);
+	wex_buffer_create(&shell.ctx, &content_buffer, 20, 20, 0xff000000 | magenta);
+	wl_surface_attach(content, content_buffer.wl_buffer, 0, 0);
+	wex_render_surface_v1_set_parent(render, prompt_handle, 4, 4, 20, 20);
+	wl_surface_commit(content);
+	set_thumbnail(shell_handle, prompt_handle);
+	bool drawn = find(dimmed_magenta, at), mirrored = find(dimmed_teal, cover) && find(dimmed_red, at)
+		&& at[0] == cover[0] + 10 && at[1] == cover[1] + 10;
+	printf("drawn into the window: %d, a thumbnail of it: %d\n", drawn, mirrored);
+
 	ask(&prompt, &hold);
 	check(hold.granted && has_keyboard(&prompt, &prompt_window), "it asks again, with the window it has");
+	check(drawn && find(red, at) && !find(magenta, at) && !find(dimmed_magenta, at), "what others drew into it before is gone");
+	check(mirrored && find(dimmed_teal, at) && !find(dimmed_red, at), "a thumbnail from before is gone");
+	wex_render_surface_v1_set_parent(render, prompt_handle, 4, 4, 20, 20);
+	wl_surface_commit(content);
+	set_thumbnail(shell_handle, prompt_handle);
+	check(!find(magenta, at) && !find(dimmed_red, at), "and both are refused now");
+	xdg_toplevel_set_minimized(shell_window.xdg_toplevel);
+	sync_all();
+	bool gone = !find(dimmed_teal, at);
+	wex_window_v1_activate(shell_window.wex_win);
+	sync_all();
+	check(gone && !find(dimmed_teal, at) && has_keyboard(&prompt, &prompt_window), "a covered window can't be activated, it stays minimized");
+	wex_render_surface_v1_destroy(render);
+	wl_surface_destroy(content);
+	wex_buffer_destroy(&content_buffer);
+	wex_window_finish(&shell_window);
+	sync_all();
 	disconnect(&prompt2);
 	sync_all();
 	expect_letter("the second one died", &prompt);
@@ -1182,6 +1257,8 @@ layers(void)
 
 	struct ext_session_lock_v1 *lock = ext_session_lock_manager_v1_lock(shell.lock_manager);
 	ext_session_lock_v1_add_listener(lock, &lock_listener, NULL);
+	sync_all();
+	check(locked && !prompt.ctx.keyboard_focus_surface, "locked, and the lock screen isn't there yet: the prompt has no keyboard");
 	lock_surface = wl_compositor_create_surface(shell.ctx.compositor);
 	struct ext_session_lock_surface_v1 *surface = ext_session_lock_v1_get_lock_surface(lock, lock_surface, shell.ctx.output);
 	ext_session_lock_surface_v1_add_listener(surface, &lock_surface_listener, &shell.ctx);

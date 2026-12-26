@@ -67,6 +67,10 @@ tablet_tool_drop_focus(struct seat *seat)
 		if (!tool->tool_v2 || !tool->tool_v2->focused_surface) {
 			continue;
 		}
+		if (wlr_tablet_tool_v2_has_implicit_grab(tool->tool_v2)) {
+			/* with a button of the pen down, the pen would stay with the program until it is up */
+			wlr_tablet_tool_v2_end_grab(tool->tool_v2);
+		}
 		if (tool->tool_v2->is_down) {
 			wlr_tablet_v2_tablet_tool_notify_up(tool->tool_v2);
 		}
