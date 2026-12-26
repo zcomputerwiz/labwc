@@ -10,6 +10,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
+#include "common/macros.h"
 #include "protocols/xx-zones.h"
 #include "protocols/wex-window.h"
 #include "xx-zones-v1-protocol.h"
@@ -301,6 +302,53 @@ handle_zone_manager_get_zone_from_handle(struct wl_client *client,
 	send_zone_initial_events(zone, zr->resource);
 }
 
+static bool
+being_resized(struct view *view)
+{
+	return view->resize_ending || (view->server->grabbed_view == view
+		&& view->server->input_mode == LAB_INPUT_STATE_RESIZE);
+}
+
+static void
+remember_told(struct lab_zone_item *item, int x, int y)
+{
+	unsigned int i = item->told_count++ % ARRAY_SIZE(item->told);
+	item->told[i].x = x;
+	item->told[i].y = y;
+}
+
+static bool
+was_told(struct lab_zone_item *item, int x, int y)
+{
+	for (unsigned int i = 0; i < MIN(item->told_count, ARRAY_SIZE(item->told)); i++) {
+		if (item->told[i].x == x && item->told[i].y == y) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void
+lab_zone_item_before_resize(struct view *view)
+{
+	struct lab_zone_item *item = view->zone_item;
+	if (item) {
+		item->told_count = 0;
+		remember_told(item, item->x, item->y);
+	}
+}
+
+void
+lab_zone_item_after_drag(struct view *view)
+{
+	struct lab_zone_item *item = view->zone_item;
+	if (!item || !item->refused || view->server->grabbed_view == view || view->resize_ending) {
+		return;
+	}
+	item->refused = false;
+	lab_zone_item_notify_moved(item);
+}
+
 void
 lab_zone_item_on_view_destroy(struct lab_zone_item *item)
 {
@@ -504,6 +552,24 @@ handle_zone_item_set_position(struct wl_client *client,
 		return;
 	}
 
+	/* The frame of a client that draws its own one is dragged here (handle_request_move, handle_request_resize), and
+	 * Wine follows. At a fractional scale its rounding makes requests of its own from the place before the last one; taken
+	 * in the middle of the drag, they put the window back there. */
+	struct view *view = item->view;
+	if (view->mapped && view->wex_window && view->wex_window->scene &&
+			!wex_scene_server_decorated(view->wex_window->scene) &&
+			(view->server->grabbed_view == view || view->resize_ending)) {
+		item->refused = true;
+		xx_zone_item_v1_send_position_failed(resource);
+		return;
+	}
+	/* A program that is behind the mouse sends the places of the steps before back. They are answered in turn, as Wine
+	 * counts on (item_position), and move nothing: the place of the newest step comes with its size. */
+	if (view->mapped && being_resized(view) && was_told(item, x, y)) {
+		xx_zone_item_v1_send_position(resource, x, y);
+		return;
+	}
+
 	item->has_pending_pos = true;
 	item->pending_x = x;
 	item->pending_y = y;
@@ -605,6 +671,9 @@ lab_zone_item_notify_moved(struct lab_zone_item *item)
 	item->x = fx;
 	item->y = fy;
 	item->has_pos = true;
+	if (being_resized(item->view)) {
+		remember_told(item, fx, fy);
+	}
 
 	xx_zone_item_v1_send_position(item->resource, fx, fy);
 }

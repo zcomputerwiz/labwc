@@ -287,6 +287,8 @@ process_cursor_move(struct server *server, uint32_t time)
 	overlay_update(&server->seat);
 }
 
+static void resize_to_cursor(struct server *server);
+
 static void
 process_cursor_resize(struct server *server, uint32_t time)
 {
@@ -305,12 +307,20 @@ process_cursor_resize(struct server *server, uint32_t time)
 		}
 		/* Not caring overflow, but it won't be observable */
 		if (time - last_resize_time < 1000000 / (uint32_t)refresh) {
+			server->grabbed_view->resize_skipped = true;
 			return;
 		}
 	}
 
 	last_resize_time = time;
 	last_resize_view = server->grabbed_view;
+	resize_to_cursor(server);
+}
+
+static void
+resize_to_cursor(struct server *server)
+{
+	server->grabbed_view->resize_skipped = false;
 
 	double dx = server->seat.cursor->x - server->grab_x;
 	double dy = server->seat.cursor->y - server->grab_y;
@@ -1171,6 +1181,11 @@ cursor_finish_button_release(struct seat *seat, uint32_t button)
 
 	if (server->input_mode == LAB_INPUT_STATE_MOVE
 			|| server->input_mode == LAB_INPUT_STATE_RESIZE) {
+		/* it ends where the button is released, also when the last movement was skipped */
+		if (server->input_mode == LAB_INPUT_STATE_RESIZE
+				&& server->grabbed_view->resize_skipped) {
+			resize_to_cursor(server);
+		}
 		if (resize_outlines_enabled(server->grabbed_view)) {
 			resize_outlines_finish(server->grabbed_view);
 		}

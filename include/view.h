@@ -214,6 +214,8 @@ struct view {
 	/* BINT-34: the client asked to be minimized before its first map. It maps as an ordinary window that is not focused;
 	 * the shell hosting it is handed the minimize with the group (wex_scene_create), as a native's full screen is */
 	bool born_minimized;
+	/* in a hosted group: "maximized" is the frame's state, passed on (view_tell_hosted_state), not a request of its own */
+	bool maximized_by_frame;
 	bool tearing_hint;
 	enum three_state force_tearing;
 	bool visible_on_all_workspaces;
@@ -256,6 +258,17 @@ struct view {
 
 	/* used by xdg-shell views */
 	uint32_t pending_configure_serial;
+	/* a resize by the pointer is over, and this configure is its last one (interactive_cancel) */
+	bool resize_ending;
+	/* the configure with the newest size of an interactive resize, and its place and size (none asked: empty) */
+	uint32_t drag_configure_serial;
+	struct wlr_box drag_box;
+	/* its last movement came too early after the one before (process_cursor_resize) */
+	bool resize_skipped;
+	/* the edges of the last one while the client has not brought its last size yet (0: it has), and when it was over
+	 * (CLOCK_MONOTONIC, ms) */
+	uint32_t resized_edges;
+	uint64_t resize_ended;
 	struct wl_event_source *pending_configure_timeout;
 
 	struct ssd *ssd;
@@ -527,6 +540,23 @@ void view_close(struct view *view);
  * For move only, use view_move()
  */
 void view_move_resize(struct view *view, struct wlr_box geo);
+/* the pointer sizes the view, or has just done so, and the client has not answered the last size yet */
+bool view_drag_size_pending(struct view *view);
+
+/**
+ * view_resize_ended() - note that an interactive resize is over now
+ * view_just_resized() - it was over a moment ago, it was by this edge, and the
+ * client has not brought its last size yet
+ * view_has_drag_size() - this is the size it was asked for last, a pixel more
+ * or less at a fractional scale
+ *
+ * Wine can acknowledge the last size with a picture of the size before it and
+ * bring the last one after that. The opposite edge has to stay where it is then
+ * as well. What the client does with its size later is its own business.
+ */
+void view_resize_ended(struct view *view);
+bool view_just_resized(struct view *view, uint32_t edge);
+bool view_has_drag_size(struct view *view, int width, int height);
 void view_resize_relative(struct view *view,
 	int left, int right, int top, int bottom);
 void view_move_relative(struct view *view, int x, int y);
@@ -575,6 +605,8 @@ void view_set_untiled(struct view *view);
 void view_maximize(struct view *view, enum view_axis axis,
 	bool store_natural_geometry);
 void view_set_fullscreen(struct view *view, bool fullscreen);
+/* tells the client in a hosted group the maximized and full-screen state of its frame; the geometry stays */
+void view_tell_hosted_state(struct view *frame, struct view *native, bool server_decorated);
 void view_toggle_maximize(struct view *view, enum view_axis axis);
 bool view_wants_decorations(struct view *view);
 void view_toggle_decorations(struct view *view);

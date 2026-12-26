@@ -5,6 +5,7 @@
 #include "labwc.h"
 #include "protocols/wex-exclusive.h"
 #include "regions.h"
+#include "protocols/xx-zones.h"
 #include "resize-indicator.h"
 #include "resize-outlines.h"
 #include "snap.h"
@@ -78,6 +79,17 @@ interactive_begin(struct view *view, enum input_mode mode, uint32_t edges)
 
 	enum lab_cursors cursor_shape = LAB_CURSOR_DEFAULT;
 
+	/*
+	 * The client has not brought the last size of the drag before this one:
+	 * this one starts from there, and the client is asked for it again, with
+	 * its place.
+	 */
+	struct wlr_box from = view->current;
+	if (view_just_resized(view, view->resized_edges)) {
+		from = view->drag_box;
+		view_move_resize(view, from);
+	}
+
 	switch (mode) {
 	case LAB_INPUT_STATE_MOVE:
 		if (view->fullscreen) {
@@ -132,11 +144,17 @@ interactive_begin(struct view *view, enum input_mode mode, uint32_t edges)
 		return;
 	}
 
+	view->resized_edges = 0;
+	view->drag_box = (struct wlr_box){0};
+	view->resize_skipped = false;
+	if (mode == LAB_INPUT_STATE_RESIZE) {
+		lab_zone_item_before_resize(view);
+	}
 	server->grabbed_view = view;
 	/* Remember view and cursor positions at start of move/resize */
 	server->grab_x = seat->cursor->x;
 	server->grab_y = seat->cursor->y;
-	server->grab_box = view->current;
+	server->grab_box = from;
 	server->resize_edges = edges;
 
 	seat_focus_override_begin(seat, mode, cursor_shape);
@@ -295,7 +313,15 @@ interactive_cancel(struct view *view)
 		view->impl->set_resizing(view, false);
 	}
 
+	/* the last size of the drag is still on its way */
+	view->resize_ending = view->server->input_mode == LAB_INPUT_STATE_RESIZE && view->pending_configure_serial > 0;
+	/* only xdg views have a size here: X11 windows take theirs with the place */
+	view->resized_edges = view->server->input_mode == LAB_INPUT_STATE_RESIZE && !wlr_box_empty(&view->drag_box)
+		&& !view_has_drag_size(view, view->current.width, view->current.height)
+		? view->server->resize_edges : 0;
+	view_resize_ended(view);
 	view->server->grabbed_view = NULL;
+	lab_zone_item_after_drag(view);
 
 	/* Restore keyboard/pointer focus */
 	seat_focus_override_end(&view->server->seat);

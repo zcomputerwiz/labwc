@@ -322,6 +322,10 @@ handle_commit(struct wl_listener *listener, void *data)
 		assert(view->pending_configure_timeout);
 		wl_event_source_remove(view->pending_configure_timeout);
 		view->pending_configure_serial = 0;
+		if (view->resize_ending) {
+			view_resize_ended(view);
+		}
+		view->resize_ending = false;
 		view->pending_configure_timeout = NULL;
 		update_required = true;
 	}
@@ -367,6 +371,7 @@ handle_commit(struct wl_listener *listener, void *data)
 			toplevel->scheduled.height = view->current.height;
 		}
 	}
+	lab_zone_item_after_drag(view);
 }
 
 static int
@@ -382,6 +387,10 @@ handle_configure_timeout(void *data)
 
 	wl_event_source_remove(view->pending_configure_timeout);
 	view->pending_configure_serial = 0;
+	if (view->resize_ending) {
+		view_resize_ended(view);
+	}
+	view->resize_ending = false;
 	view->pending_configure_timeout = NULL;
 
 	bool empty_pending = wlr_box_empty(&view->pending);
@@ -419,6 +428,7 @@ handle_configure_timeout(void *data)
 	/* Re-sync pending view with current state */
 	snap_constraints_update(view);
 	view->pending = view->current;
+	lab_zone_item_after_drag(view);
 
 	return 0; /* ignored per wl_event_loop docs */
 }
@@ -427,6 +437,13 @@ static void
 set_pending_configure_serial(struct view *view, uint32_t serial)
 {
 	view->pending_configure_serial = serial;
+	if (view->server->grabbed_view == view && view->server->input_mode == LAB_INPUT_STATE_RESIZE) {
+		view->drag_configure_serial = serial;
+		view->drag_box = view->pending;
+	} else {
+		/* somebody else's size (maximized, placed by the shell): the drag is over */
+		view->resize_ending = false;
+	}
 	if (!view->pending_configure_timeout) {
 		view->pending_configure_timeout =
 			wl_event_loop_add_timer(view->server->wl_event_loop,
@@ -485,7 +502,12 @@ handle_request_move(struct wl_listener *listener, void *data)
 	 */
 	struct view *view = wl_container_of(listener, view, request_move);
 	if (view == view->server->seat.pressed.view) {
-		interactive_begin(view, LAB_INPUT_STATE_MOVE, 0);
+		/* a hosted client is where its frame is: the frame is dragged, and takes it along */
+		struct view *root = wex_scene_group_root(view);
+		if (root != view && root->maximized != VIEW_AXIS_NONE) {
+			return;   /* as on Windows, and as in the X11 session: a maximized window is not moved */
+		}
+		interactive_begin(root, LAB_INPUT_STATE_MOVE, 0);
 		cursor_grab_from_press(view);
 	}
 }
@@ -504,7 +526,7 @@ handle_request_resize(struct wl_listener *listener, void *data)
 	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct view *view = wl_container_of(listener, view, request_resize);
 	if (view == view->server->seat.pressed.view) {
-		interactive_begin(view, LAB_INPUT_STATE_RESIZE, event->edges);
+		interactive_begin(wex_scene_group_root(view), LAB_INPUT_STATE_RESIZE, event->edges);
 		cursor_grab_from_press(view);
 	}
 }
@@ -552,6 +574,7 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 	if (!view->mapped && !view->output) {
 		view_set_output(view, output_nearest_to_cursor(view->server));
 	}
+	view->maximized_by_frame = false;   /* its own request, also when it changes nothing */
 	if (!view->mapped && maximized) {
 		lab_zone_item_choose_output(view->zone_item);
 	}
@@ -631,6 +654,9 @@ xdg_toplevel_view_configure(struct view *view, struct wlr_box geo)
 	bool other_size_scheduled = (view->fullscreen || view->maximized == VIEW_AXIS_BOTH)
 		&& (toplevel->scheduled.width != geo.width
 			|| toplevel->scheduled.height != geo.height);
+
+	/* a place of its own: the next size does not keep the other edge (view_just_resized) */
+	view->resized_edges = 0;
 
 	/*
 	 * We do not need to send a configure request unless the size

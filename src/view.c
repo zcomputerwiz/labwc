@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <strings.h>
+#include <time.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_security_context_v1.h>
@@ -626,6 +627,41 @@ view_moved(struct view *view)
 	wex_window_view_moved(view);
 }
 
+bool
+view_drag_size_pending(struct view *view)
+{
+	struct server *server = view->server;
+	return view->pending_configure_serial > 0 && (view->resize_ending ||
+		(server->grabbed_view == view && server->input_mode == LAB_INPUT_STATE_RESIZE));
+}
+
+static uint64_t
+monotonic_msec(void)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+void
+view_resize_ended(struct view *view)
+{
+	view->resize_ended = monotonic_msec();
+}
+
+bool
+view_just_resized(struct view *view, uint32_t edge)
+{
+	/* 300 ms: Wine takes the last size within ten, more under load */
+	return (view->resized_edges & edge) && monotonic_msec() - view->resize_ended < 300;
+}
+
+bool
+view_has_drag_size(struct view *view, int width, int height)
+{
+	return abs(width - view->drag_box.width) <= 1 && abs(height - view->drag_box.height) <= 1;
+}
+
 void
 view_move_resize(struct view *view, struct wlr_box geo)
 {
@@ -716,6 +752,12 @@ struct view_size_hints
 view_get_size_hints(struct view *view)
 {
 	assert(view);
+	/* The frame of a hosted native that draws its own is as large as the native, whose limits count. Wine's window has
+	 * no sizing border there, so its driver declares the present size as the only one. */
+	if (view->wex_window && view->wex_window->scene &&
+			!wex_scene_server_decorated(view->wex_window->scene)) {
+		view = wex_scene_native(view->wex_window->scene);
+	}
 	if (view->impl->get_size_hints) {
 		return view->impl->get_size_hints(view);
 	}
@@ -1374,6 +1416,8 @@ view_apply_special_geometry(struct view *view)
 	}
 }
 
+static void tell_hosted_maximized(struct view *native, enum view_axis maximized);
+
 /* For internal use only. Does not update geometry. */
 static void
 set_maximized(struct view *view, enum view_axis maximized)
@@ -1383,6 +1427,7 @@ set_maximized(struct view *view, enum view_axis maximized)
 	}
 
 	view->maximized = maximized;
+	view->maximized_by_frame = false;
 	wl_signal_emit_mutable(&view->events.maximized, NULL);
 
 	/*
@@ -1391,6 +1436,20 @@ set_maximized(struct view *view, enum view_axis maximized)
 	 * up using an outdated ssd->margin to calculate offsets.
 	 */
 	ssd_update_margin(view->ssd);
+
+	/* Every change of a frame passes here: by request, by a snap, by pulling a maximized window down. */
+	if (view->wex_window && view->wex_window->scene) {
+		tell_hosted_maximized(wex_scene_native(view->wex_window->scene), maximized);
+	}
+}
+
+static void
+tell_hosted_maximized(struct view *native, enum view_axis maximized)
+{
+	if (native->maximized != maximized) {
+		set_maximized(native, maximized);
+	}
+	native->maximized_by_frame = maximized != VIEW_AXIS_NONE;
 }
 
 /*
@@ -1483,7 +1542,6 @@ view_maximize(struct view *view, enum view_axis axis,
 	if (view->wex_window && view->wex_window->scene &&
 			wex_scene_server_decorated(view->wex_window->scene)) {
 		set_maximized(view, axis);
-		set_maximized(wex_scene_native(view->wex_window->scene), axis);
 		return;
 	}
 
@@ -1778,6 +1836,20 @@ set_fullscreen(struct view *view, bool fullscreen)
 }
 
 void
+view_tell_hosted_state(struct view *frame, struct view *native, bool server_decorated)
+{
+	/* the hosted native fills its box with its frame, as it does maximized (view_maximize): not in full screen of its
+	 * own, it would only be told to cover the monitor; as a plain floating toplevel it snaps to its increments */
+	tell_hosted_maximized(native, frame->fullscreen && server_decorated ? VIEW_AXIS_BOTH : frame->maximized);
+	/* The native's xdg full-screen bit mirrors the frame's, whichever route made it (BINT-24): a toolkit's F11 sets or
+	 * unsets by the state in its last configure. One that draws its own frame hides its title bar and its shadow by it.
+	 * State only: native->fullscreen stays false, and no geometry changes. */
+	if (native->impl->set_fullscreen) {
+		native->impl->set_fullscreen(native, frame->fullscreen);
+	}
+}
+
+void
 view_set_fullscreen(struct view *view, bool fullscreen)
 {
 	assert(view);
@@ -1800,17 +1872,9 @@ view_set_fullscreen(struct view *view, bool fullscreen)
 	}
 
 	set_fullscreen(view, fullscreen);
-	if (view->wex_window && view->wex_window->scene &&
-			wex_scene_server_decorated(view->wex_window->scene)) {
-		/* the hosted native fills its box with its frame, as it does maximized (view_maximize): not in full screen of its
-		 * own, it would only be told to cover the monitor; as a plain floating toplevel it snaps to its increments */
-		struct view *native = wex_scene_native(view->wex_window->scene);
-		set_maximized(native, fullscreen ? VIEW_AXIS_BOTH : view->maximized);
-		/* The native's xdg full-screen bit mirrors the frame's, whichever route made it (BINT-24): a toolkit's F11 sets or
-		 * unsets by the state in its last configure. State only: native->fullscreen stays false, and no geometry changes. */
-		if (native->impl->set_fullscreen) {
-			native->impl->set_fullscreen(native, fullscreen);
-		}
+	if (view->wex_window && view->wex_window->scene) {
+		view_tell_hosted_state(view, wex_scene_native(view->wex_window->scene),
+			wex_scene_server_decorated(view->wex_window->scene));
 	}
 	if (view_is_floating(view)) {
 		view_apply_natural_geometry(view);

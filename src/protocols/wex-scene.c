@@ -48,8 +48,11 @@ struct resize_transaction {
 	struct wlr_box wine_client;      /* the client box as Wine asked for it (client follows the native's answer) */
 	bool test_stuck;                 /* test hook WEX_TEST_FRAME_STUCK: the wait after the timeout ignores the frame */
 	bool no_reply;                   /* a refused layout run by S2: Wine had its reply at the refusal (B2) */
+	uint32_t frame_serial;           /* the configure that asked the frame for its size; 0: not asked, a drag's newer one was on its way */
+	bool passed_by;                  /* the frame has a newer size of a drag: the layout ends without its time limit */
 	int frame_x, frame_y, frame_content_x, frame_content_y;
 	int native_content_x, native_content_y;
+	struct wlr_box native_geometry;   /* the native's window geometry that the retained picture has */
 	int native_x, native_y;
 	struct resize_snapshot ring[4], native;
 	struct wl_listener ack;
@@ -344,6 +347,21 @@ apply_ring(struct wex_scene *scene)
 	wlr_scene_node_place_below(&scene->native->scene_tree->node, &scene->frame->view->content_tree->node);
 }
 
+static bool keep_for_layout(struct wex_scene *scene);
+
+/* The frame has answered the newest size of a drag, which was asked for after this layout's. */
+static bool
+frame_passed_by(struct wex_scene *scene)
+{
+	struct resize_transaction *resize = scene->resize;
+	struct view *view = scene->frame->view;
+	uint32_t drag = view->drag_configure_serial;
+	if (!drag || (int32_t)(xdg_surface_from_view(view)->current.configure_serial - drag) < 0) return false;
+	if (resize->frame_serial && (int32_t)(drag - resize->frame_serial) < 0) return false;
+	return abs(view->surface->current.width - resize->frame_width) > resize->extent_tolerance ||
+		abs(view->surface->current.height - resize->frame_height) > resize->extent_tolerance;
+}
+
 static void
 frame_committed(struct wl_listener *listener, void *data)
 {
@@ -353,6 +371,12 @@ frame_committed(struct wl_listener *listener, void *data)
 		if (scene->resize->automatic) {
 			scene->resize->frame_seen = true;
 			reconfigure_commit(scene);
+			/* the frame will not come to this layout's size: end it now, as its time limit would (the box is kept,
+			 * Wine's next layout has the newer size) */
+			if (scene->resize && !scene->resize->passed_by && frame_passed_by(scene)) {
+				scene->resize->passed_by = true;
+				wl_event_source_timer_update(scene->resize->timeout, 1);
+			}
 		}
 		resize_hold(scene);
 		if (scene->frame->view->output)
@@ -420,6 +444,15 @@ frame_committed(struct wl_listener *listener, void *data)
 	}
 	if (!surface->buffer || scene->client.width > surface->current.width - scene->client.x
 			|| scene->client.height > surface->current.height - scene->client.y) {
+		/* BINT-123: a frame that left full screen, or that is made smaller with the mouse, commits its small buffer
+		 * before Wine's layout request for it. Taking the native's size here cut the client box to the frame, and for a
+		 * frame without borders that is the very box the request asks for: it changed nothing, the native was never
+		 * asked to shrink, and the shell followed its size. */
+		if (surface->buffer && keep_for_layout(scene)) {
+			apply_ring(scene);
+			if (scene->frame->view->output) wlr_output_schedule_frame(scene->frame->view->output->wlr_output);
+			return;
+		}
 		if (!surface->buffer) wex_window_drop_scene(scene->frame);
 		else if (!scene_take_native_size(scene, 0, "the frame is smaller than the client box"))
 			wex_window_drop_scene_recover(scene->frame);
@@ -678,6 +711,18 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 	return true;
 }
 
+/* Wine's layout request is on its way: the frame was maximized, full screen or restored after the client box was laid out, or
+ * the frame of a native that draws its own is smaller than the native, which always fills it. */
+static bool
+layout_due(struct wex_scene *scene)
+{
+	if (wex_view_fills_output(scene->frame->view) != scene->laid_out_fills) return true;
+	struct wlr_surface *surface = scene->frame->view->surface;
+	return !wex_scene_server_decorated(scene) && surface && surface->buffer &&
+		(scene->client.width > surface->current.width - scene->client.x ||
+		 scene->client.height > surface->current.height - scene->client.y);
+}
+
 static int
 keep_timer_fired(void *data)
 {
@@ -688,14 +733,42 @@ keep_timer_fired(void *data)
 		if (scene->keep_since && scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 200);
 		return 0;
 	}
-	if (scene->keep_since && wex_view_fills_output(scene->frame->view) != scene->laid_out_fills) {
-		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state changed, no layout "
+	if (scene->keep_since && layout_due(scene)) {
+		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state or size changed, no layout "
 			"followed (safety cap)");
 		keep_clear(scene);
-		if (!scene_take_native_size(scene, 0, "no layout after a fill state change"))
+		if (!scene_take_native_size(scene, 0, "no layout after a change of the frame"))
 			wex_window_drop_scene_recover(scene->frame);
 	}
 	return 0;
+}
+
+/* True while the group waits for a layout request that is on its way (layout_due), at most two seconds from the first commit
+ * that asks. */
+static bool
+keep_for_layout(struct wex_scene *scene)
+{
+	if (!layout_due(scene)) {
+		keep_clear(scene);
+		return false;
+	}
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	uint64_t msec = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+	if (!scene->keep_since) {
+		scene->keep_since = msec;
+		if (!scene->keep_timer)
+			scene->keep_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+				scene->frame->manager->server->wl_display), keep_timer_fired, scene);
+		if (scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 2000);
+	}
+	if (msec - scene->keep_since < 2000) return true;
+	/* The state normally ends on its event: the layout transaction records the new state (laid_out_fills). A
+	 * cap that fires means that event was missed: log it, so it shows up as a bug and not as normal operation. */
+	wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state or size changed, no layout "
+		"followed; dropping the group (safety cap)");
+	keep_clear(scene);
+	return false;
 }
 
 static void
@@ -711,9 +784,11 @@ native_committed(struct wl_listener *listener, void *data)
 		if (xdg && (int32_t)(xdg->current.configure_serial - scene->await_native_serial) < 0) return;
 		await_native_end(scene, true, true, "answered the kept layout");
 	}
+	/* also a native that has drawn its own frame from the start: it is hosted like that (wex_scene_hostable), and the frame
+	 * lays it out for full screen. One that takes its decoration over later is not at its answer; the group ends below. */
 	if (scene->resize && native->surface->buffer &&
 			view_get_ssd_mode(native) == LAB_SSD_MODE_NONE &&
-			native->ssd_preference != LAB_SSD_PREF_CLIENT) {
+			!(native->ssd_preference == LAB_SSD_PREF_CLIENT && scene->restore_decor != LAB_SSD_MODE_NONE)) {
 		resize_native_committed(scene);
 		resize_hold(scene);
 		if (native->output) wlr_output_schedule_frame(native->output->wlr_output);
@@ -727,28 +802,7 @@ native_committed(struct wl_listener *listener, void *data)
 	 * the first such commit the group is kept for at most two seconds, the transaction's own timeout; a request that
 	 * never comes (or a native that never answers the restore, KNOWN_BUGS B215) ends here as it did before, with the drop
 	 * below, and logs. */
-	if (wex_view_fills_output(scene->frame->view) != scene->laid_out_fills) {
-		struct timespec now;
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		uint64_t msec = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-		if (!scene->keep_since) {
-			scene->keep_since = msec;
-			if (!scene->keep_timer)
-				scene->keep_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
-					scene->frame->manager->server->wl_display), keep_timer_fired, scene);
-			if (scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 2000);
-		}
-		if (msec - scene->keep_since < 2000) {
-			return;
-		}
-		/* The state normally ends on its event: the layout transaction records the new state (laid_out_fills). A
-		 * cap that fires means that event was missed: log it, so it shows up as a bug and not as normal operation. */
-		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state changed, no layout "
-			"followed; dropping the group (safety cap)");
-		keep_clear(scene);
-	} else {
-		keep_clear(scene);
-	}
+	if (keep_for_layout(scene)) return;
 	/* An output scale change in progress: the native client commits at the new scale with a size of its own before
 	 * Wine's layout request for that scale arrives (the shell converts the frame first). Keep the group; the request
 	 * runs the layout transaction (wex_scene_reconfigure), which takes the size the client chooses. Dropping it here
@@ -881,6 +935,12 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 			view_minimize(native, true);
 		}
 	}
+	/* A group that is made again: the native may have "maximized" from the frame, not from itself. It is no request then,
+	 * and the frame may have changed since; the native is told below. */
+	bool tell_state = view->fullscreen || view->maximized != VIEW_AXIS_NONE || native->maximized_by_frame;
+	if (tell_state) {
+		handover &= ~2u;
+	}
 	if (handover & 1) {
 		view_set_fullscreen(native, false);
 	}
@@ -898,6 +958,16 @@ wex_scene_create(struct wex_window *frame, struct view *native,
 	wlr_scene_node_set_enabled(&view->scene_tree->node, true);
 	apply_ring(scene);
 	wex_surface_voter_attach(&scene->voter, frame->manager->server->scene, native_root, view->surface);
+	/* the frame tells its state when it changes, and this one has changed before */
+	if (tell_state) {
+		view_tell_hosted_state(view, native, wex_scene_server_decorated(scene));
+		/* restored while there was no group: the size asked last is still the maximized one, and a client that is behind
+		 * would answer with it */
+		struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(native->surface);
+		if (xdg && xdg->toplevel && !view->fullscreen && view->maximized == VIEW_AXIS_NONE) {
+			wlr_xdg_toplevel_set_size(xdg->toplevel, client->width, client->height);
+		}
+	}
 	if (handover) {
 		wex_foreign_request_state(native, handover, 1);
 	}
@@ -1178,8 +1248,17 @@ resize_hold(struct wex_scene *scene)
 		resize->frame_x, resize->frame_y);
 	wlr_scene_node_set_position(&scene->frame->view->content_tree->node,
 		resize->frame_content_x, resize->frame_content_y);
+	/* The retained picture is inside the tree that wlr_scene_xdg_surface moves by the native's present window geometry. A
+	 * native that has given up its shadow for this layout has another one than the picture. */
+	struct wlr_box geometry = resize->native_geometry;
+	struct wlr_xdg_surface *xdg = scene->native->surface ?
+		wlr_xdg_surface_try_from_wlr_surface(scene->native->surface) : NULL;
+	if (xdg) {
+		wlr_xdg_surface_get_geometry(xdg, &geometry);
+	}
 	wlr_scene_node_set_position(&scene->native->content_tree->node,
-		resize->native_content_x, resize->native_content_y);
+		resize->native_content_x + geometry.x - resize->native_geometry.x,
+		resize->native_content_y + geometry.y - resize->native_geometry.y);
 }
 
 static void
@@ -1213,11 +1292,9 @@ resize_finish(struct wex_scene *scene, uint32_t stage)
 	struct view *views[] = {scene->frame->view, scene->native};
 	for (unsigned i = 0; i < 2; ++i) {
 		if (!views[i] || !views[i]->surface) continue;
-		struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(views[i]->surface);
-		if (!xdg) continue; /* The role may already be gone during native teardown. */
-		struct wlr_box geometry;
-		wlr_xdg_surface_get_geometry(xdg, &geometry);
-		wlr_scene_node_set_position(&views[i]->content_tree->node, -geometry.x, -geometry.y);
+		if (!wlr_xdg_surface_try_from_wlr_surface(views[i]->surface)) continue; /* The role may already be gone during native teardown. */
+		/* wlr_scene_xdg_surface takes the window geometry's offset (a shadow the client draws) off inside this tree */
+		wlr_scene_node_set_position(&views[i]->content_tree->node, 0, 0);
 	}
 	/* The frame's node was held at its place from before the transaction (resize_hold) while the frame itself may have
 	 * moved meanwhile: a restore from maximized moves it as the layout request is made (the view's move arrives during
@@ -1271,8 +1348,9 @@ resize_timeout(void *data)
 	 * its answer (the requested box for an automatic one, the original for a rollback) and the group is kept with the
 	 * size the native has (BINT-3); dropping it hid the frame. */
 	struct wlr_surface *frame_surface = scene->frame->view->surface;
-	wlr_log(WLR_ERROR, "wex: layout transaction timed out (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
+	wlr_log(scene->resize->passed_by ? WLR_INFO : WLR_ERROR, "wex: layout transaction %s (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
 		"%dx%d for %dx%d; client %d,%d %dx%d); continuing without the missing answer",
+		scene->resize->passed_by ? "passed by a drag" : "timed out",
 		scene->resize->acknowledged, scene->resize->ready,
 		scene->native->current.width, scene->native->current.height, scene->resize->frame_seen,
 		frame_surface ? frame_surface->current.width : 0, frame_surface ? frame_surface->current.height : 0,
@@ -1546,6 +1624,7 @@ resize_begin(struct wex_scene *scene)
 	wl_list_init(&resize->ack.link);
 	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(scene->native->surface);
 	if (xdg) {
+		wlr_xdg_surface_get_geometry(xdg, &resize->native_geometry);
 		resize->ack.notify = resize_ack;
 		wl_signal_add(&xdg->events.ack_configure, &resize->ack);
 	}
@@ -1593,7 +1672,7 @@ reconfigure_commit(struct wex_scene *scene)
 				abs(surface->current.height - resize->frame_height) > resize->extent_tolerance) {
 			/* the frame has to change size: wait for its next commit at the new size */
 			resize->frame_seen = false;
-			wlr_xdg_toplevel_set_size(xdg_surface_from_view(scene->frame->view)->toplevel,
+			resize->frame_serial = wlr_xdg_toplevel_set_size(xdg_surface_from_view(scene->frame->view)->toplevel,
 				resize->frame_width, resize->frame_height);
 			if (scene->frame->view->output) wlr_output_schedule_frame(scene->frame->view->output->wlr_output);
 			return;
@@ -1753,9 +1832,13 @@ scene_reconfigure(struct wex_window *frame, uint32_t serial, const struct wlr_bo
 	resize->frame_height = client->y + client->height + resize->frame_bottom;
 	/* A maximized frame still needs an xdg configure in the new logical
 	 * coordinate space. Otherwise Wine correctly refuses to commit a buffer
-	 * smaller than the old maximized configure, so neither root can publish. */
-	wlr_xdg_toplevel_set_size(xdg_surface_from_view(frame->view)->toplevel,
-		resize->frame_width, resize->frame_height);
+	 * smaller than the old maximized configure, so neither root can publish.
+	 * Not while the pointer sizes the frame and a newer size is on its way: this layout belongs to an earlier step, and
+	 * its size would take the newer one back. Wine's next request has the newer one. */
+	if (!view_drag_size_pending(frame->view)) {
+		resize->frame_serial = wlr_xdg_toplevel_set_size(xdg_surface_from_view(frame->view)->toplevel,
+			resize->frame_width, resize->frame_height);
+	}
 	struct wlr_box geometry = {0};
 	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
 	resize->requested = (struct wlr_box){
@@ -1911,13 +1994,6 @@ wex_scene_commit_resize(struct wex_window *frame, uint32_t serial, const struct 
 	/* Nothing is presented between these node updates: both surface commits
 	 * were processed, then the old retained roots are released in this dispatch. */
 	resize_finish(scene, stage);
-	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
-	wlr_scene_node_set_position(&frame->view->content_tree->node, -geometry.x, -geometry.y);
-	struct wlr_xdg_surface *native_xdg = wlr_xdg_surface_try_from_wlr_surface(scene->native->surface);
-	if (native_xdg) {
-		wlr_xdg_surface_get_geometry(native_xdg, &geometry);
-		wlr_scene_node_set_position(&scene->native->content_tree->node, -geometry.x, -geometry.y);
-	}
 	view_move(scene->native, actual.x, actual.y);
 	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
 	view_move(frame->view, actual.x - client->x + geometry.x, actual.y - client->y + geometry.y);
