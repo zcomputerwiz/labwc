@@ -486,6 +486,7 @@ handle_request_move(struct wl_listener *listener, void *data)
 	struct view *view = wl_container_of(listener, view, request_move);
 	if (view == view->server->seat.pressed.view) {
 		interactive_begin(view, LAB_INPUT_STATE_MOVE, 0);
+		cursor_grab_from_press(view);
 	}
 }
 
@@ -504,6 +505,7 @@ handle_request_resize(struct wl_listener *listener, void *data)
 	struct view *view = wl_container_of(listener, view, request_resize);
 	if (view == view->server->seat.pressed.view) {
 		interactive_begin(view, LAB_INPUT_STATE_RESIZE, event->edges);
+		cursor_grab_from_press(view);
 	}
 }
 

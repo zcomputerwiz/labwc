@@ -158,6 +158,7 @@ struct seat {
 	 * Both (view && !surface) and (surface && !view) are possible.
 	 */
 	struct cursor_context pressed;
+	double pressed_x, pressed_y;   /* where the cursor was then, in the layout */
 
 	struct lab_set bound_buttons;
 

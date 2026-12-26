@@ -25,6 +25,7 @@
 #include "layers.h"
 #include "menu/menu.h"
 #include "protocols/wex-exclusive.h"
+#include "protocols/wex-window.h"
 #include "regions.h"
 #include "resistance.h"
 #include "resize-outlines.h"
@@ -1176,6 +1177,36 @@ cursor_finish_button_release(struct seat *seat, uint32_t button)
 	}
 
 	return false;
+}
+
+/*
+ * A client asks for a move or resize after it has heard of the button. What the cursor has gone since then belongs to the drag:
+ * it counts from the press, as in the move loop of Windows (BINT-121).
+ */
+void
+cursor_grab_from_press(struct view *view)
+{
+	struct server *server = view->server;
+	struct seat *seat = &server->seat;
+	/* a program in a hosted group asks, and its frame is dragged */
+	if (seat->pressed.view != view || !server->grabbed_view ||
+			wex_scene_group_root(server->grabbed_view) != wex_scene_group_root(view)) {
+		return;
+	}
+	if (seat->pressed_x == seat->cursor->x && seat->pressed_y == seat->cursor->y) {
+		return;
+	}
+	server->grab_x = seat->pressed_x;
+	server->grab_y = seat->pressed_y;
+
+	/* there may be no other movement before the button is released */
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (server->input_mode == LAB_INPUT_STATE_MOVE) {
+		process_cursor_move(server, msec(&now));
+	} else if (server->input_mode == LAB_INPUT_STATE_RESIZE) {
+		process_cursor_resize(server, msec(&now));
+	}
 }
 
 void

@@ -111,6 +111,8 @@ enum lab_cursors cursor_get_from_edge(uint32_t resize_edges);
 void cursor_update_focus(struct server *server);
 
 /* the buttons that are down come up where they were pressed; their real release is nobody's */
+void cursor_grab_from_press(struct view *view);
+
 void cursor_drop_buttons(struct seat *seat);
 
 /**
