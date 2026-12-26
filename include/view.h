@@ -561,6 +561,8 @@ bool view_drag_size_pending(struct view *view);
  */
 void view_resize_ended(struct view *view);
 bool view_just_resized(struct view *view, uint32_t edge);
+/* view_resize_ended() was called a moment ago, whatever the client has brought since */
+bool view_resize_ended_lately(struct view *view);
 bool view_has_drag_size(struct view *view, int width, int height);
 bool view_is_behind_drag(struct view *view);
 void view_resize_relative(struct view *view,

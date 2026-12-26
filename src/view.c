@@ -641,10 +641,16 @@ view_resize_ended(struct view *view)
 }
 
 bool
-view_just_resized(struct view *view, uint32_t edge)
+view_resize_ended_lately(struct view *view)
 {
 	/* 300 ms: Wine takes the last size within ten, more under load */
-	return (view->resized_edges & edge) && monotonic_msec() - view->resize_ended < 300;
+	return view->resize_ended && monotonic_msec() - view->resize_ended < 300;
+}
+
+bool
+view_just_resized(struct view *view, uint32_t edge)
+{
+	return (view->resized_edges & edge) && view_resize_ended_lately(view);
 }
 
 bool
