@@ -49,7 +49,7 @@ struct resize_transaction {
 	bool test_stuck;                 /* test hook WEX_TEST_FRAME_STUCK: the wait after the timeout ignores the frame */
 	bool no_reply;                   /* a refused layout run by S2: Wine had its reply at the refusal (B2) */
 	uint32_t frame_serial;           /* the configure that asked the frame for its size; 0: not asked, a drag's newer one was on its way */
-	bool passed_by;                  /* the frame has a newer size of a drag: the layout ends without its time limit */
+	const char *passed_by;           /* why the frame will not come to this size: the layout ends without its time limit */
 	int frame_x, frame_y, frame_content_x, frame_content_y;
 	int native_content_x, native_content_y;
 	struct wlr_box native_geometry;   /* the native's window geometry that the retained picture has */
@@ -362,6 +362,20 @@ frame_passed_by(struct wex_scene *scene)
 		abs(view->surface->current.height - resize->frame_height) > resize->extent_tolerance;
 }
 
+/* The layout is for a scale that the frame has left since the group was laid out (full screen on a monitor of another scale,
+ * BINT-125; S1 lets a layout with a new state through), and the frame draws for the new one. Wine sends the layout for the new
+ * scale when this one has ended. */
+static bool
+frame_rescaled(struct wex_scene *scene)
+{
+	struct resize_transaction *resize = scene->resize;
+	struct wlr_surface *surface = scene->frame->view->surface;
+	if (!resize->has_extent || resize->rollback || !frame_scale_changed(scene) ||
+			scale120(frame_scale(scene)) == scale120(resize->scale)) return false;
+	return abs(surface->current.width - resize->frame_width) > resize->extent_tolerance ||
+		abs(surface->current.height - resize->frame_height) > resize->extent_tolerance;
+}
+
 static void
 frame_committed(struct wl_listener *listener, void *data)
 {
@@ -373,9 +387,10 @@ frame_committed(struct wl_listener *listener, void *data)
 			reconfigure_commit(scene);
 			/* the frame will not come to this layout's size: end it now, as its time limit would (the box is kept,
 			 * Wine's next layout has the newer size) */
-			if (scene->resize && !scene->resize->passed_by && frame_passed_by(scene)) {
-				scene->resize->passed_by = true;
-				wl_event_source_timer_update(scene->resize->timeout, 1);
+			if (scene->resize && !scene->resize->passed_by) {
+				if (frame_passed_by(scene)) scene->resize->passed_by = "a drag";
+				else if (frame_rescaled(scene)) scene->resize->passed_by = "another scale";
+				if (scene->resize->passed_by) wl_event_source_timer_update(scene->resize->timeout, 1);
 			}
 		}
 		resize_hold(scene);
@@ -1348,9 +1363,9 @@ resize_timeout(void *data)
 	 * its answer (the requested box for an automatic one, the original for a rollback) and the group is kept with the
 	 * size the native has (BINT-3); dropping it hid the frame. */
 	struct wlr_surface *frame_surface = scene->frame->view->surface;
-	wlr_log(scene->resize->passed_by ? WLR_INFO : WLR_ERROR, "wex: layout transaction %s (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
+	wlr_log(scene->resize->passed_by ? WLR_INFO : WLR_ERROR, "wex: layout transaction %s%s (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
 		"%dx%d for %dx%d; client %d,%d %dx%d); continuing without the missing answer",
-		scene->resize->passed_by ? "passed by a drag" : "timed out",
+		scene->resize->passed_by ? "passed by " : "timed out", scene->resize->passed_by ? scene->resize->passed_by : "",
 		scene->resize->acknowledged, scene->resize->ready,
 		scene->native->current.width, scene->native->current.height, scene->resize->frame_seen,
 		frame_surface ? frame_surface->current.width : 0, frame_surface ? frame_surface->current.height : 0,

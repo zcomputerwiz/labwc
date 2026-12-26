@@ -230,6 +230,8 @@ bool wex_scene_places_view(struct view *view);
 struct view *wex_scene_group_root(struct view *view);
 struct view *wex_scene_native(struct wex_scene *scene);
 bool wex_foreign_request_state(struct view *native, uint32_t states, uint32_t value);
+/* set_fullscreen and unset_fullscreen of a hosted native; output: the one the client named, or NULL */
+bool wex_foreign_request_fullscreen(struct view *native, bool fullscreen, struct wlr_output *output);
 bool wex_foreign_can_request_state(struct view *native);
 bool wex_foreign_observer_can_request_state(struct server *server);   /* a bound observer at v20 or later (BINT-34) */
 bool wex_scene_matches(struct wex_scene *scene, const struct wlr_box *client);

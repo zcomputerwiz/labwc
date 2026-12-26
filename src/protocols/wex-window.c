@@ -516,6 +516,26 @@ wex_foreign_request_state(struct view *view, uint32_t states, uint32_t value)
 	return sent;
 }
 
+bool
+wex_foreign_request_fullscreen(struct view *view, bool fullscreen, struct wlr_output *wlr_output)
+{
+	struct wex_window_manager *manager = view->server->wex_window_manager;
+	struct output *output = fullscreen && wlr_output
+		? output_from_wlr_output(view->server, wlr_output) : NULL;
+	if (manager && view->wex_foreign_frame && output_is_usable(output)) {
+		struct wlr_box box;
+		wlr_output_layout_get_box(view->server->output_layout, wlr_output, &box);
+		struct wex_foreign_window *foreign;
+		wl_list_for_each(foreign, &manager->foreign_windows, link) {
+			if (foreign->view == view &&
+					wl_resource_get_version(foreign->resource) >= 24) {
+				wex_foreign_window_v1_send_fullscreen_output(foreign->resource, box.x, box.y);
+			}
+		}
+	}
+	return wex_foreign_request_state(view, 1, fullscreen);
+}
+
 void
 wex_foreign_window_update(struct view *view)
 {
@@ -600,6 +620,7 @@ handle_manager_get_foreign(struct wl_client *client,
 	uint32_t manager_version = wl_resource_get_version(resource);
 	foreign->resource = wl_resource_create(client,
 		&wex_foreign_window_v1_interface,
+		manager_version >= 24 ? 24 :
 		manager_version >= 20 ? 20 :
 		manager_version >= 18 ? 18 :
 		manager_version >= 9 ? 9 :
@@ -4712,7 +4733,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 23, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 24, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

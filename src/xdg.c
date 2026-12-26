@@ -608,7 +608,8 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
 		return;
 	}
 
-	if (wex_foreign_request_state(view, 1, toplevel->requested.fullscreen)) {
+	if (wex_foreign_request_fullscreen(view, toplevel->requested.fullscreen,
+			toplevel->requested.fullscreen_output)) {
 		/* xdg-shell wants a configure in reply even when the shell changes nothing */
 		wlr_xdg_surface_schedule_configure(toplevel->base);
 		return;

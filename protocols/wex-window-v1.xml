@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="23">
+  <interface name="wex_window_manager_v1" version="24">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -771,7 +771,7 @@
       <arg name="right" type="fixed"/><arg name="bottom" type="fixed"/>
     </request>
   </interface>
-  <interface name="wex_foreign_window_v1" version="20">
+  <interface name="wex_foreign_window_v1" version="24">
     <description summary="supplemental native window observation">
       A compositor-generated token identifies a native view for its lifetime,
       across privileged connections. Tokens are never reused for another view.
@@ -862,6 +862,16 @@
       </description>
       <arg name="states" type="uint" enum="state" summary="the states the request is about"/>
       <arg name="value" type="uint" summary="1 set, 0 unset"/>
+    </event>
+    <event name="fullscreen_output" since="24">
+      <description summary="the output the native client wants its full screen on">
+        BINT-125. Sent immediately before a state_request that sets fullscreen, when the client named an output in
+        xdg_toplevel.set_fullscreen and that output is there: the output's position in the compositor's layout, in logical
+        coordinates. Without it the frame goes full screen on the output it is on. A client that is full screen already may
+        name another output; the frame then goes there. Sent only to observers whose resource version is at least 24
+        (created from a manager bound at version 24 or later).
+      </description>
+      <arg name="x" type="int"/><arg name="y" type="int"/>
     </event>
   </interface>
 </protocol>
