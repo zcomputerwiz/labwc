@@ -263,6 +263,9 @@ struct view {
 	/* the configure with the newest size of an interactive resize, and its place and size (none asked: empty) */
 	uint32_t drag_configure_serial;
 	struct wlr_box drag_box;
+	/* the newest sizes it asked for */
+	struct { int width, height; } drag_sizes[4];
+	unsigned int drag_size_count;
 	/* its last movement came too early after the one before (process_cursor_resize) */
 	bool resize_skipped;
 	/* the edges of the last one while the client has not brought its last size yet (0: it has), and when it was over
@@ -549,6 +552,8 @@ bool view_drag_size_pending(struct view *view);
  * client has not brought its last size yet
  * view_has_drag_size() - this is the size it was asked for last, a pixel more
  * or less at a fractional scale
+ * view_is_behind_drag() - its size is one that it was asked for a few steps
+ * before. A client that keeps to limits or whole rows has one of its own.
  *
  * Wine can acknowledge the last size with a picture of the size before it and
  * bring the last one after that. The opposite edge has to stay where it is then
@@ -557,6 +562,7 @@ bool view_drag_size_pending(struct view *view);
 void view_resize_ended(struct view *view);
 bool view_just_resized(struct view *view, uint32_t edge);
 bool view_has_drag_size(struct view *view, int width, int height);
+bool view_is_behind_drag(struct view *view);
 void view_resize_relative(struct view *view,
 	int left, int right, int top, int bottom);
 void view_move_relative(struct view *view, int x, int y);

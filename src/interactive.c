@@ -80,12 +80,12 @@ interactive_begin(struct view *view, enum input_mode mode, uint32_t edges)
 	enum lab_cursors cursor_shape = LAB_CURSOR_DEFAULT;
 
 	/*
-	 * The client has not brought the last size of the drag before this one:
-	 * this one starts from there, and the client is asked for it again, with
-	 * its place.
+	 * The client is behind and has not brought the last size of the drag
+	 * before this one: this one starts from there, and the client is asked
+	 * for it again, with its place.
 	 */
 	struct wlr_box from = view->current;
-	if (view_just_resized(view, view->resized_edges)) {
+	if (view_just_resized(view, view->resized_edges) && view_is_behind_drag(view)) {
 		from = view->drag_box;
 		view_move_resize(view, from);
 	}
@@ -146,6 +146,7 @@ interactive_begin(struct view *view, enum input_mode mode, uint32_t edges)
 
 	view->resized_edges = 0;
 	view->drag_box = (struct wlr_box){0};
+	view->drag_size_count = 0;
 	view->resize_skipped = false;
 	if (mode == LAB_INPUT_STATE_RESIZE) {
 		lab_zone_item_before_resize(view);
