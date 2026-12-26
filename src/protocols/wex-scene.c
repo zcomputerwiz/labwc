@@ -49,6 +49,7 @@ struct resize_transaction {
 	bool no_reply;                   /* a refused layout run by S2: Wine had its reply at the refusal (B2) */
 	int frame_x, frame_y, frame_content_x, frame_content_y;
 	int native_content_x, native_content_y;
+	struct wlr_box native_geometry;   /* the native's window geometry that the retained picture has */
 	int native_x, native_y;
 	struct resize_snapshot ring[4], native;
 	struct wl_listener ack;
@@ -1170,8 +1171,17 @@ resize_hold(struct wex_scene *scene)
 		resize->frame_x, resize->frame_y);
 	wlr_scene_node_set_position(&scene->frame->view->content_tree->node,
 		resize->frame_content_x, resize->frame_content_y);
+	/* The retained picture is inside the tree that wlr_scene_xdg_surface moves by the native's present window geometry. A
+	 * native that has given up its shadow for this layout has another one than the picture. */
+	struct wlr_box geometry = resize->native_geometry;
+	struct wlr_xdg_surface *xdg = scene->native->surface ?
+		wlr_xdg_surface_try_from_wlr_surface(scene->native->surface) : NULL;
+	if (xdg) {
+		wlr_xdg_surface_get_geometry(xdg, &geometry);
+	}
 	wlr_scene_node_set_position(&scene->native->content_tree->node,
-		resize->native_content_x, resize->native_content_y);
+		resize->native_content_x + geometry.x - resize->native_geometry.x,
+		resize->native_content_y + geometry.y - resize->native_geometry.y);
 }
 
 static void
@@ -1205,11 +1215,9 @@ resize_finish(struct wex_scene *scene, uint32_t stage)
 	struct view *views[] = {scene->frame->view, scene->native};
 	for (unsigned i = 0; i < 2; ++i) {
 		if (!views[i] || !views[i]->surface) continue;
-		struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(views[i]->surface);
-		if (!xdg) continue; /* The role may already be gone during native teardown. */
-		struct wlr_box geometry;
-		wlr_xdg_surface_get_geometry(xdg, &geometry);
-		wlr_scene_node_set_position(&views[i]->content_tree->node, -geometry.x, -geometry.y);
+		if (!wlr_xdg_surface_try_from_wlr_surface(views[i]->surface)) continue; /* The role may already be gone during native teardown. */
+		/* wlr_scene_xdg_surface takes the window geometry's offset (a shadow the client draws) off inside this tree */
+		wlr_scene_node_set_position(&views[i]->content_tree->node, 0, 0);
 	}
 	/* The frame's node was held at its place from before the transaction (resize_hold) while the frame itself may have
 	 * moved meanwhile: a restore from maximized moves it as the layout request is made (the view's move arrives during
@@ -1513,6 +1521,7 @@ resize_begin(struct wex_scene *scene)
 	wl_list_init(&resize->ack.link);
 	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(scene->native->surface);
 	if (xdg) {
+		wlr_xdg_surface_get_geometry(xdg, &resize->native_geometry);
 		resize->ack.notify = resize_ack;
 		wl_signal_add(&xdg->events.ack_configure, &resize->ack);
 	}
@@ -1878,13 +1887,6 @@ wex_scene_commit_resize(struct wex_window *frame, uint32_t serial, const struct 
 	/* Nothing is presented between these node updates: both surface commits
 	 * were processed, then the old retained roots are released in this dispatch. */
 	resize_finish(scene, stage);
-	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
-	wlr_scene_node_set_position(&frame->view->content_tree->node, -geometry.x, -geometry.y);
-	struct wlr_xdg_surface *native_xdg = wlr_xdg_surface_try_from_wlr_surface(scene->native->surface);
-	if (native_xdg) {
-		wlr_xdg_surface_get_geometry(native_xdg, &geometry);
-		wlr_scene_node_set_position(&scene->native->content_tree->node, -geometry.x, -geometry.y);
-	}
 	view_move(scene->native, actual.x, actual.y);
 	wlr_xdg_surface_get_geometry(xdg_surface_from_view(frame->view), &geometry);
 	view_move(frame->view, actual.x - client->x + geometry.x, actual.y - client->y + geometry.y);
