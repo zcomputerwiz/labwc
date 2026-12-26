@@ -125,6 +125,9 @@ do_late_positioning(struct view *view)
 			&& view == server->grabbed_view) {
 		/* Reposition the view while anchoring it to cursor */
 		interactive_anchor_to_cursor(server, &view->pending);
+	} else if (view->zone_item && view->zone_item->placed_unsized) {
+		/* The client has said where it wants to be (set_position), only its size was missing. */
+		view->zone_item->placed_unsized = false;
 	} else {
 		/* TODO: smart placement? */
 		view_compute_centered_position(view, NULL,
@@ -257,6 +260,7 @@ handle_commit(struct wl_listener *listener, void *data)
 			set_fullscreen_from_request(view, &toplevel->requested);
 		}
 		if (toplevel->requested.maximized) {
+			lab_zone_item_choose_output(view->zone_item);
 			view_maximize(view, VIEW_AXIS_BOTH,
 				/*store_natural_geometry*/ true);
 		}
@@ -402,7 +406,7 @@ handle_configure_timeout(void *data)
 		 * view since we don't know the un-maximized size yet),
 		 * so set a fallback position.
 		 */
-		if (empty_pending) {
+		if (empty_pending && !(view->zone_item && view->zone_item->placed_unsized)) {
 			wlr_log(WLR_INFO, "using fallback position");
 			view->pending.x = VIEW_FALLBACK_X;
 			view->pending.y = VIEW_FALLBACK_Y;
@@ -545,6 +549,9 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 	}
 	if (!view->mapped && !view->output) {
 		view_set_output(view, output_nearest_to_cursor(view->server));
+	}
+	if (!view->mapped && maximized) {
+		lab_zone_item_choose_output(view->zone_item);
 	}
 	view_maximize(view, maximized ? VIEW_AXIS_BOTH : VIEW_AXIS_NONE,
 		/*store_natural_geometry*/ true);
@@ -797,15 +804,26 @@ set_initial_position(struct view *view)
 		struct wlr_box out_box = { 0 };
 		wlr_output_layout_get_box(view->server->output_layout, output->wlr_output, &out_box);
 		struct border margin = ssd_get_margin(view->ssd);
-		view_set_output(view, output);
-		view->pending.x = out_box.x + item->pending_x + margin.left;
-		view->pending.y = out_box.y + item->pending_y + margin.top;
-		item->x = item->pending_x;
-		item->y = item->pending_y;
-		item->has_pos = true;
+		struct wlr_box place = {
+			.x = out_box.x + item->pending_x + margin.left,
+			.y = out_box.y + item->pending_y + margin.top,
+			.width = view->pending.width,
+			.height = view->pending.height,
+		};
 		item->has_pending_pos = false;
-		xx_zone_item_v1_send_position(item->resource, item->x, item->y);
-		return;
+		if (wlr_box_empty(&place) || wlr_output_layout_intersects(view->server->output_layout, NULL, &place)) {
+			view_set_output(view, output);
+			view->pending.x = place.x;
+			view->pending.y = place.y;
+			item->x = item->pending_x;
+			item->y = item->pending_y;
+			item->has_pos = true;
+			xx_zone_item_v1_send_position(item->resource, item->x, item->y);
+			return;
+		}
+		/* it would not be seen there: set_position asked nothing, as the size was not known */
+		view->zone_positioned = false;
+		xx_zone_item_v1_send_position_failed(item->resource);
 	}
 	if (view->zone_positioned) {
 		return;
