@@ -1327,7 +1327,7 @@ resize_timeout(void *data)
 	 * its answer (the requested box for an automatic one, the original for a rollback) and the group is kept with the
 	 * size the native has (BINT-3); dropping it hid the frame. */
 	struct wlr_surface *frame_surface = scene->frame->view->surface;
-	wlr_log(WLR_ERROR, "wex: layout transaction %s (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
+	wlr_log(scene->resize->passed_by ? WLR_INFO : WLR_ERROR, "wex: layout transaction %s (native acknowledged %d, ready %d, %dx%d; frame seen %d, "
 		"%dx%d for %dx%d; client %d,%d %dx%d); continuing without the missing answer",
 		scene->resize->passed_by ? "passed by a drag" : "timed out",
 		scene->resize->acknowledged, scene->resize->ready,

@@ -127,6 +127,9 @@ view_impl_apply_geometry(struct view *view, int w, int h)
 
 	current->width = w;
 	current->height = h;
+	if (view_has_drag_size(view, w, h)) {
+		view->resized_edges = 0;
+	}
 
 	if (!wlr_box_equal(current, &old)) {
 		wex_scene_before_apply_geometry(view, old.width, old.height, w, h);

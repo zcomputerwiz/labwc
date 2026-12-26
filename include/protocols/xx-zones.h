@@ -48,6 +48,10 @@ struct lab_zone_item {
 	bool has_pos;
 	int x;
 	int y;
+	bool refused;              /* a place asked for during a drag */
+	/* the newest places the client was told during a resize */
+	struct { int x, y; } told[4];
+	unsigned int told_count;
 };
 
 void lab_zone_manager_init(struct server *server);
@@ -56,6 +60,10 @@ struct lab_zone *lab_zone_get_or_create(struct lab_zone_manager *manager, struct
 void lab_zone_update_output(struct lab_zone *zone);
 void lab_zone_adopt_orphans(struct lab_zone_manager *manager, struct output *output);
 void lab_zone_item_notify_moved(struct lab_zone_item *item);
+/* a resize begins: the client knows this place */
+void lab_zone_item_before_resize(struct view *view);
+/* the client was refused a place during a drag that is over now: tell it the real one, once */
+void lab_zone_item_after_drag(struct view *view);
 void lab_zone_item_on_view_destroy(struct lab_zone_item *item);
 struct view *lookup_view_by_xdg_toplevel_public(struct server *server, struct wlr_xdg_toplevel *xdg_toplevel);
 

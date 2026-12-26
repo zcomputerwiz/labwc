@@ -366,6 +366,7 @@ handle_commit(struct wl_listener *listener, void *data)
 			toplevel->scheduled.height = view->current.height;
 		}
 	}
+	lab_zone_item_after_drag(view);
 }
 
 static int
@@ -422,6 +423,7 @@ handle_configure_timeout(void *data)
 	/* Re-sync pending view with current state */
 	snap_constraints_update(view);
 	view->pending = view->current;
+	lab_zone_item_after_drag(view);
 
 	return 0; /* ignored per wl_event_loop docs */
 }
@@ -432,6 +434,10 @@ set_pending_configure_serial(struct view *view, uint32_t serial)
 	view->pending_configure_serial = serial;
 	if (view->server->grabbed_view == view && view->server->input_mode == LAB_INPUT_STATE_RESIZE) {
 		view->drag_configure_serial = serial;
+		view->drag_box = view->pending;
+	} else {
+		/* somebody else's size (maximized, placed by the shell): the drag is over */
+		view->resize_ending = false;
 	}
 	if (!view->pending_configure_timeout) {
 		view->pending_configure_timeout =
@@ -627,6 +633,9 @@ static void
 xdg_toplevel_view_configure(struct view *view, struct wlr_box geo)
 {
 	uint32_t serial = 0;
+
+	/* a place of its own: the next size does not keep the other edge (view_just_resized) */
+	view->resized_edges = 0;
 
 	/*
 	 * We do not need to send a configure request unless the size

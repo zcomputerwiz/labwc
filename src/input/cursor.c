@@ -286,8 +286,6 @@ process_cursor_move(struct server *server, uint32_t time)
 }
 
 static void resize_to_cursor(struct server *server);
-/* the last movement of a resize came too early after the one before */
-static bool resize_skipped;
 
 static void
 process_cursor_resize(struct server *server, uint32_t time)
@@ -307,7 +305,7 @@ process_cursor_resize(struct server *server, uint32_t time)
 		}
 		/* Not caring overflow, but it won't be observable */
 		if (time - last_resize_time < 1000000 / (uint32_t)refresh) {
-			resize_skipped = true;
+			server->grabbed_view->resize_skipped = true;
 			return;
 		}
 	}
@@ -320,7 +318,7 @@ process_cursor_resize(struct server *server, uint32_t time)
 static void
 resize_to_cursor(struct server *server)
 {
-	resize_skipped = false;
+	server->grabbed_view->resize_skipped = false;
 
 	double dx = server->seat.cursor->x - server->grab_x;
 	double dy = server->seat.cursor->y - server->grab_y;
@@ -1161,7 +1159,8 @@ cursor_finish_button_release(struct seat *seat, uint32_t button)
 	if (server->input_mode == LAB_INPUT_STATE_MOVE
 			|| server->input_mode == LAB_INPUT_STATE_RESIZE) {
 		/* it ends where the button is released, also when the last movement was skipped */
-		if (server->input_mode == LAB_INPUT_STATE_RESIZE && resize_skipped) {
+		if (server->input_mode == LAB_INPUT_STATE_RESIZE
+				&& server->grabbed_view->resize_skipped) {
 			resize_to_cursor(server);
 		}
 		if (resize_outlines_enabled(server->grabbed_view)) {

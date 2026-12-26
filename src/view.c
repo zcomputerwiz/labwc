@@ -647,6 +647,12 @@ view_just_resized(struct view *view, uint32_t edge)
 	return (view->resized_edges & edge) && monotonic_msec() - view->resize_ended < 300;
 }
 
+bool
+view_has_drag_size(struct view *view, int width, int height)
+{
+	return abs(width - view->drag_box.width) <= 1 && abs(height - view->drag_box.height) <= 1;
+}
+
 void
 view_move_resize(struct view *view, struct wlr_box geo)
 {
