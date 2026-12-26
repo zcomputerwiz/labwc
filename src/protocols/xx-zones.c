@@ -466,6 +466,8 @@ handle_zone_item_set_position(struct wl_client *client,
 
 	int w = item->view->current.width > 0 ? item->view->current.width : item->view->pending.width;
 	int h = item->view->current.height > 0 ? item->view->current.height : item->view->pending.height;
+	/* A window that was not shown yet has no size: whether it can be seen at this place is asked when it is shown. */
+	bool unsized = !item->view->mapped && (w <= 0 || h <= 0);
 	if (w <= 0) {
 		w = 100;
 	}
@@ -479,7 +481,7 @@ handle_zone_item_set_position(struct wl_client *client,
 		? wlr_output_layout_intersects(item->manager->server->output_layout,
 			NULL, &target)
 		: x + w > 0 && x < out_box.width && y + h > 0 && y < out_box.height;
-	if (!visible) {
+	if (!visible && !unsized) {
 		xx_zone_item_v1_send_position_failed(resource);
 		return;
 	}
@@ -490,6 +492,8 @@ handle_zone_item_set_position(struct wl_client *client,
 	item->view->zone_positioned = true;
 
 	if (item->view->mapped) {
+		/* Shown maximized first and restored now, its size comes with its next picture. */
+		item->placed_unsized = wlr_box_empty(&item->view->pending);
 		struct border margin = ssd_get_margin(item->view->ssd);
 		int target_x = out_box.x + x + margin.left;
 		int target_y = out_box.y + y + margin.top;
@@ -526,6 +530,27 @@ zone_item_resource_destroy(struct wl_resource *resource)
 			zone_free_if_unused(zone);
 		}
 	}
+}
+
+/* The output of a window that is maximized before it is shown is the one it was placed on. */
+void
+lab_zone_item_choose_output(struct lab_zone_item *item)
+{
+	if (!item || !item->view || !item->has_pending_pos || !item->zone || !item->zone->output) {
+		return;
+	}
+
+	struct wlr_output_layout *layout = item->manager->server->output_layout;
+	struct wlr_box out_box = { 0 };
+	wlr_output_layout_get_box(layout, item->zone->output->wlr_output, &out_box);
+	struct wlr_output *wlr_output = wlr_output_layout_output_at(layout,
+		out_box.x + item->pending_x, out_box.y + item->pending_y);
+	struct output *output = wlr_output
+		? output_from_wlr_output(item->manager->server, wlr_output) : NULL;
+	if (output_is_usable(output)) {
+		view_set_output(item->view, output);
+	}
+	item->has_pending_pos = false;
 }
 
 void

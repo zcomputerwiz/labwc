@@ -45,6 +45,7 @@ struct lab_zone_item {
 	bool has_pending_pos;
 	int pending_x;
 	int pending_y;
+	bool placed_unsized;       /* placed while its size was not known: it keeps this place when the size comes */
 	bool has_pos;
 	int x;
 	int y;
@@ -56,6 +57,7 @@ struct lab_zone *lab_zone_get_or_create(struct lab_zone_manager *manager, struct
 void lab_zone_update_output(struct lab_zone *zone);
 void lab_zone_adopt_orphans(struct lab_zone_manager *manager, struct output *output);
 void lab_zone_item_notify_moved(struct lab_zone_item *item);
+void lab_zone_item_choose_output(struct lab_zone_item *item);
 void lab_zone_item_on_view_destroy(struct lab_zone_item *item);
 struct view *lookup_view_by_xdg_toplevel_public(struct server *server, struct wlr_xdg_toplevel *xdg_toplevel);
 
