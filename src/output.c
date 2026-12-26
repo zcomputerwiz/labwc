@@ -761,13 +761,12 @@ new_output_notify(struct wl_listener *listener, void *data)
 	}
 
 	/*
-	 * We offer any display as available for lease, some apps like
-	 * gamescope want to take ownership of a display when they can
-	 * to use planes and present directly.
-	 * This is also useful for debugging the DRM parts of
-	 * another compositor.
+	 * Only displays that are not part of the desktop, such as VR
+	 * headsets, are offered for lease. A program that leases a display
+	 * has it to itself, and the desktop loses it.
 	 */
-	if (server->drm_lease_manager && wlr_output_is_drm(wlr_output)) {
+	if (server->drm_lease_manager && wlr_output_is_drm(wlr_output)
+			&& wlr_output->non_desktop) {
 		wlr_drm_lease_v1_manager_offer_output(
 			server->drm_lease_manager, wlr_output);
 	}
