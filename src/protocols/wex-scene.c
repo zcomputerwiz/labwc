@@ -346,6 +346,8 @@ apply_ring(struct wex_scene *scene)
 	wlr_scene_node_place_below(&scene->native->scene_tree->node, &scene->frame->view->content_tree->node);
 }
 
+static bool keep_for_layout(struct wex_scene *scene);
+
 static void
 frame_committed(struct wl_listener *listener, void *data)
 {
@@ -422,6 +424,15 @@ frame_committed(struct wl_listener *listener, void *data)
 	}
 	if (!surface->buffer || scene->client.width > surface->current.width - scene->client.x
 			|| scene->client.height > surface->current.height - scene->client.y) {
+		/* BINT-123: a frame that left full screen, or that is made smaller with the mouse, commits its small buffer
+		 * before Wine's layout request for it. Taking the native's size here cut the client box to the frame, and for a
+		 * frame without borders that is the very box the request asks for: it changed nothing, the native was never
+		 * asked to shrink, and the shell followed its size. */
+		if (surface->buffer && keep_for_layout(scene)) {
+			apply_ring(scene);
+			if (scene->frame->view->output) wlr_output_schedule_frame(scene->frame->view->output->wlr_output);
+			return;
+		}
 		if (!surface->buffer) wex_window_drop_scene(scene->frame);
 		else if (!scene_take_native_size(scene, 0, "the frame is smaller than the client box"))
 			wex_window_drop_scene_recover(scene->frame);
@@ -680,6 +691,18 @@ scene_take_native_size(struct wex_scene *scene, float scale, const char *why)
 	return true;
 }
 
+/* Wine's layout request is on its way: the frame was maximized, full screen or restored after the client box was laid out, or
+ * the frame of a native that draws its own is smaller than the native, which always fills it. */
+static bool
+layout_due(struct wex_scene *scene)
+{
+	if (wex_view_fills_output(scene->frame->view) != scene->laid_out_fills) return true;
+	struct wlr_surface *surface = scene->frame->view->surface;
+	return !wex_scene_server_decorated(scene) && surface && surface->buffer &&
+		(scene->client.width > surface->current.width - scene->client.x ||
+		 scene->client.height > surface->current.height - scene->client.y);
+}
+
 static int
 keep_timer_fired(void *data)
 {
@@ -690,14 +713,42 @@ keep_timer_fired(void *data)
 		if (scene->keep_since && scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 200);
 		return 0;
 	}
-	if (scene->keep_since && wex_view_fills_output(scene->frame->view) != scene->laid_out_fills) {
-		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state changed, no layout "
+	if (scene->keep_since && layout_due(scene)) {
+		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state or size changed, no layout "
 			"followed (safety cap)");
 		keep_clear(scene);
-		if (!scene_take_native_size(scene, 0, "no layout after a fill state change"))
+		if (!scene_take_native_size(scene, 0, "no layout after a change of the frame"))
 			wex_window_drop_scene_recover(scene->frame);
 	}
 	return 0;
+}
+
+/* True while the group waits for a layout request that is on its way (layout_due), at most two seconds from the first commit
+ * that asks. */
+static bool
+keep_for_layout(struct wex_scene *scene)
+{
+	if (!layout_due(scene)) {
+		keep_clear(scene);
+		return false;
+	}
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	uint64_t msec = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+	if (!scene->keep_since) {
+		scene->keep_since = msec;
+		if (!scene->keep_timer)
+			scene->keep_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
+				scene->frame->manager->server->wl_display), keep_timer_fired, scene);
+		if (scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 2000);
+	}
+	if (msec - scene->keep_since < 2000) return true;
+	/* The state normally ends on its event: the layout transaction records the new state (laid_out_fills). A
+	 * cap that fires means that event was missed: log it, so it shows up as a bug and not as normal operation. */
+	wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state or size changed, no layout "
+		"followed; dropping the group (safety cap)");
+	keep_clear(scene);
+	return false;
 }
 
 static void
@@ -731,28 +782,7 @@ native_committed(struct wl_listener *listener, void *data)
 	 * the first such commit the group is kept for at most two seconds, the transaction's own timeout; a request that
 	 * never comes (or a native that never answers the restore, KNOWN_BUGS B215) ends here as it did before, with the drop
 	 * below, and logs. */
-	if (wex_view_fills_output(scene->frame->view) != scene->laid_out_fills) {
-		struct timespec now;
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		uint64_t msec = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-		if (!scene->keep_since) {
-			scene->keep_since = msec;
-			if (!scene->keep_timer)
-				scene->keep_timer = wl_event_loop_add_timer(wl_display_get_event_loop(
-					scene->frame->manager->server->wl_display), keep_timer_fired, scene);
-			if (scene->keep_timer) wl_event_source_timer_update(scene->keep_timer, 2000);
-		}
-		if (msec - scene->keep_since < 2000) {
-			return;
-		}
-		/* The state normally ends on its event: the layout transaction records the new state (laid_out_fills). A
-		 * cap that fires means that event was missed: log it, so it shows up as a bug and not as normal operation. */
-		wlr_log(WLR_ERROR, "wex: hosted group kept 2 s after the frame's fill state changed, no layout "
-			"followed; dropping the group (safety cap)");
-		keep_clear(scene);
-	} else {
-		keep_clear(scene);
-	}
+	if (keep_for_layout(scene)) return;
 	/* An output scale change in progress: the native client commits at the new scale with a size of its own before
 	 * Wine's layout request for that scale arrives (the shell converts the frame first). Keep the group; the request
 	 * runs the layout transaction (wex_scene_reconfigure), which takes the size the client chooses. Dropping it here
