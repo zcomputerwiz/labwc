@@ -821,8 +821,6 @@ seat_set_pressed(struct seat *seat, struct cursor_context *ctx)
 	seat_reset_pressed(seat);
 
 	seat->pressed = *ctx;
-	seat->pressed_x = seat->cursor->x;
-	seat->pressed_y = seat->cursor->y;
 
 	if (ctx->surface) {
 		seat->pressed_surface_destroy.notify = pressed_surface_destroy;

@@ -1035,6 +1035,9 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
 	if (ctx.view || ctx.surface) {
 		/* Store cursor context for later action processing */
 		seat_set_pressed(seat, &ctx);
+		/* Here only: a grab can give the pressed surface to another one while the button is down (update_pressed_surface) */
+		seat->pressed_x = seat->cursor->x;
+		seat->pressed_y = seat->cursor->y;
 	}
 
 	if (server->input_mode == LAB_INPUT_STATE_MENU) {
