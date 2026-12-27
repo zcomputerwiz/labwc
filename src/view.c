@@ -13,6 +13,7 @@
 #include "common/parse-bool.h"
 #include "common/scene-helpers.h"
 #include "foreign-toplevel.h"
+#include "frame-watch.h"
 #include "input/keyboard.h"
 #include "labwc.h"
 #include "menu/menu.h"
@@ -2805,6 +2806,7 @@ view_destroy(struct view *view)
 	}
 
 	menu_on_view_destroy(view);
+	frame_watch_view_stop(view);
 
 	/*
 	 * Destroy the view's scene tree. View methods assume this is non-NULL,

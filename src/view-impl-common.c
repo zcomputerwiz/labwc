@@ -4,6 +4,7 @@
 #include <strings.h>
 #include "common/list.h"
 #include "foreign-toplevel.h"
+#include "frame-watch.h"
 #include "labwc.h"
 #include "protocols/wex-window.h"
 #include "view.h"
@@ -32,6 +33,7 @@ view_impl_map(struct view *view)
 	if (!view->born_minimized) {
 		desktop_focus_view(view, /*raise*/ true);
 	}
+	frame_watch_view_start(view);
 	view_update_title(view);
 	view_update_app_id(view);
 	if (!view->been_mapped) {
@@ -65,6 +67,7 @@ view_impl_map(struct view *view)
 void
 view_impl_unmap(struct view *view)
 {
+	frame_watch_view_stop(view);
 	/* a request that was never handed over (the native was not hosted) does not outlive its mapping (BINT-34) */
 	view->born_minimized = false;
 	struct server *server = view->server;

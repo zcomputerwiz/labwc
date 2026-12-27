@@ -308,6 +308,10 @@ struct view {
 	struct wex_window *wex_foreign_frame; /* prepared reservation, no scene adoption */
 	uint32_t wex_geometry_serial; /* configure_foreign serial this geometry answers, or 0 */
 
+	/* src/frame-watch.c: a look some seconds after the window asked to be shown */
+	struct wl_event_source *watch_timer;
+	int64_t watch_since_ms;
+
 	struct {
 		struct wl_signal new_app_id;
 		struct wl_signal new_title;

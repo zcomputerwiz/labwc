@@ -465,6 +465,20 @@ struct output {
 	uint32_t refresh_nsec;
 	struct wl_event_source *repaint_timer;
 
+	/* src/frame-watch.c */
+	struct {
+		struct wl_event_source *timer;
+		struct wl_listener needs_frame;
+		bool waiting;		/* the timer runs */
+		bool retry;		/* it is for a refused frame */
+		bool told_away;		/* the log has the session that counts as inactive */
+		int looks;		/* at the same picture */
+		uint32_t shown, seen;	/* pictures committed, and how many there were at the first look */
+		uint32_t refused;	/* frames in a row */
+		uint32_t restarts;	/* without a picture since */
+		int64_t last_ms, refused_ms;
+	} watch;
+
 	bool leased;
 	bool gamma_lut_changed;
 };

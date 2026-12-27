@@ -4,6 +4,8 @@
  * (red, 200x150) and, past the window manager, as menus are, one at 400,300 (green, 120x90) and one that is shown, taken
  * back and shown again at once at 100,400 (blue, 60x50). Between them windows that go again at once or 20 ms later, as a
  * tooltip may (yellow): none of them may stay.
+ *
+ * late-pair-client COLOR X Y [usual]: one window of 100x80 (run-frame-watch.sh), past the window manager without "usual".
  */
 #include <stdbool.h>
 #include <stdio.h>
@@ -32,7 +34,7 @@ show(xcb_connection_t *conn, xcb_screen_t *screen, uint32_t color, int x, int y,
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
 	xcb_connection_t *conn = xcb_connect(NULL, NULL);
 	if (xcb_connection_has_error(conn)) {
@@ -40,6 +42,10 @@ main(void)
 		return 1;
 	}
 	xcb_screen_t *screen = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
+	if (argc > 3) {
+		show(conn, screen, strtoul(argv[1], NULL, 16), atoi(argv[2]), atoi(argv[3]), 100, 80, argc == 4);
+		pause();
+	}
 	show(conn, screen, 0xff0000, 40, 40, 200, 150, 0);
 	sleep(1);
 	show(conn, screen, 0x00ff00, 400, 300, 120, 90, 1);

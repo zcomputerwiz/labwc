@@ -19,6 +19,7 @@
 #include "config/rcxml.h"
 #include "config/session.h"
 #include "foreign-toplevel.h"
+#include "frame-watch.h"
 #include "labwc.h"
 #include "node.h"
 #include "ssd.h"
@@ -664,6 +665,8 @@ handle_map_request(struct wl_listener *listener, void *data)
 		/* Probably shouldn't happen, but be sure */
 		return;
 	}
+
+	frame_watch_view_start(view);
 
 	/* Keep the view invisible until actually mapped */
 	wlr_scene_node_set_enabled(&view->scene_tree->node, false);

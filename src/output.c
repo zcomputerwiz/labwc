@@ -24,6 +24,7 @@
 #include "common/macros.h"
 #include "common/mem.h"
 #include "common/scene-helpers.h"
+#include "frame-watch.h"
 #include "labwc.h"
 #include "layers.h"
 #include "node.h"
@@ -271,6 +272,7 @@ output_render(struct output *output)
 		bool committed = lab_wlr_scene_output_commit(scene_output, pending);
 		wex_frame_trace(output, WEX_TRACE_RENDER,
 			committed ? "scene commit ok" : "scene commit nothing to do or failed");
+		frame_watch_output_result(output, committed);
 	}
 
 	struct timespec now = { 0 };
@@ -381,6 +383,9 @@ output_commit_notify(struct wl_listener *listener, void *data)
 	wex_frame_trace(output, WEX_TRACE_COMMIT,
 		commit_event && commit_event->state && commit_event->state->buffer ?
 			"commit event with a buffer" : "commit event without a buffer");
+	if (commit_event && commit_event->state && (commit_event->state->committed & WLR_OUTPUT_STATE_BUFFER)) {
+		frame_watch_output_committed(output);
+	}
 	/* a backend that reports no presents (headless): the commit stands for the present */
 	if (!output->present_seen) {
 		output_frame_stats_present(output, true, NULL);
@@ -434,6 +439,7 @@ output_destroy_notify(struct wl_listener *listener, void *data)
 	wl_list_remove(&output->request_state.link);
 	wl_list_remove(&output->commit.link);
 	wl_list_remove(&output->present.link);
+	frame_watch_output_finish(output);
 	seat_output_layout_changed(seat);
 
 	for (size_t i = 0; i < ARRAY_SIZE(output->layer_tree); i++) {
@@ -814,6 +820,8 @@ new_output_notify(struct wl_listener *listener, void *data)
 
 	output->repaint_timer = wl_event_loop_add_timer(server->wl_event_loop,
 		output_repaint_timer_handler, output);
+
+	frame_watch_output_init(output);
 
 	wl_list_init(&output->regions);
 
