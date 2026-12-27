@@ -116,6 +116,7 @@ handle_associate(struct wl_listener *listener, void *data)
 	mappable_connect(&unmanaged->mappable,
 		unmanaged->xwayland_surface->surface,
 		handle_map, handle_unmap);
+	xwayland_map_early_picture(unmanaged->xwayland_surface);
 }
 
 static void

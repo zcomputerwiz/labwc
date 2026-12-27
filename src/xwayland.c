@@ -277,6 +277,20 @@ handle_request_resize(struct wl_listener *listener, void *data)
 	}
 }
 
+/*
+ * WineExplorer, B423: Xwayland names the surface of a window over X11 and sends the surface's pictures over Wayland, and the two
+ * may be handled in either order. wlroots 0.18 maps the surface with the first commit after it knows the window, so a
+ * picture that was there before does not count; Xwayland on its side sends no other before the first one was shown. A
+ * window that is painted once and then stands still stayed invisible for good. Called when the surface is known.
+ */
+void
+xwayland_map_early_picture(struct wlr_xwayland_surface *xsurface)
+{
+	if (wlr_surface_has_buffer(xsurface->surface)) {
+		wlr_surface_map(xsurface->surface);	/* nothing when it is mapped already */
+	}
+}
+
 static void
 handle_associate(struct wl_listener *listener, void *data)
 {
@@ -287,6 +301,7 @@ handle_associate(struct wl_listener *listener, void *data)
 
 	view_connect_map(&xwayland_view->base,
 		xwayland_view->xwayland_surface->surface);
+	xwayland_map_early_picture(xwayland_view->xwayland_surface);
 }
 
 static void
