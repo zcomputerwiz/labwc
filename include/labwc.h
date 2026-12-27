@@ -428,6 +428,12 @@ struct server {
 
 #define LAB_NR_LAYERS (4)
 
+/* lines in the log about one fault, see src/frame-watch.c */
+struct wex_told {
+	int64_t since_ms;
+	uint32_t lines, left_out;
+};
+
 struct output {
 	struct wl_list link; /* server.outputs */
 	struct server *server;
@@ -475,6 +481,8 @@ struct output {
 		int looks;		/* at the same picture */
 		uint32_t shown, seen;	/* pictures committed, and how many there were at the first look */
 		uint32_t refused;	/* frames in a row */
+		bool told_refused;	/* the log has the first of them */
+		struct wex_told refusals, restarted;
 		uint32_t restarts;	/* without a picture since */
 		int64_t last_ms, refused_ms;
 	} watch;

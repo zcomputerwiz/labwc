@@ -30,9 +30,9 @@ round() {
     for i in {1..50}; do [ ! -S "$XDG_RUNTIME_DIR/wex-shell-0" ] || break; sleep 0.1; done
     sleep "${WAIT:-8}"
     WAYLAND_DISPLAY=wex-shell-0 grim -t ppm "$OUT_DIR/$name.ppm" || true
-    got="$(count "$name" ff0000) $(count "$name" 00ff00) $(count "$name" 0000ff) $(count "$name" ffff00)"
-    if [ "$got" = "30000 10800 3000 0" ]; then echo "ok   $name: every window is shown, and none that has gone"
-    else rc=1; echo "FAIL $name: pixels of the window, the menu, the one shown again, those that have gone: $got, not 30000 10800 3000 0"; fi
+    got="$(count "$name" ff0000) $(count "$name" 00ff00) $(count "$name" 0000ff) $(count "$name" ffff00) $(count "$name" ff8000) $(count "$name" 00ffff)"
+    if [ "$got" = "30000 10800 3000 0 2800 9000" ]; then echo "ok   $name: every window is shown, and none that has gone"
+    else rc=1; echo "FAIL $name: pixels of the window, the menu, the one shown again, those that have gone, the two that change sides: $got, not 30000 10800 3000 0 2800 9000"; fi
     kill -0 "$comp" 2>/dev/null || { rc=1; echo "FAIL $name: the compositor has ended"; }
     if [ -n "$preload" ] && [ "$(grep -c "late-pair: held back" "$OUT_DIR/$name.log")" -lt 2 ]; then
         rc=1; echo "FAIL $name: the messages were not held back (the round proves nothing)"

@@ -10,7 +10,8 @@
  * An output that wants a frame (needs_frame) and gets none is looked at after two seconds, and again half a second later, so that a
  * signal that is only waiting behind the timer is not taken for a lost one. The first two are cured. The third is told.
  *
- * All messages are errors: the log of an installed system holds nothing below.
+ * All messages are errors: the log of an installed system holds nothing below. So they are few (a fault that comes again and again
+ * has one line a minute, with the number of those left out), and they name no titles, which hold names of documents and people.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -38,6 +39,8 @@
 #define AWAY_MS 5000
 #define LONGEST_MS 60000
 #define VIEW_MS 5000
+#define TELL_MS 60000
+#define VIEW_LINES 10	/* windows a minute: at the start of a session several may be missing */
 
 static int64_t
 now_ms(void)
@@ -45,6 +48,32 @@ now_ms(void)
 	struct timespec now = { 0 };
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* whether this fault may have a line now: MOST a minute */
+static bool
+may_tell(struct wex_told *told, uint32_t most)
+{
+	int64_t now = now_ms();
+	if (!told->lines || now - told->since_ms >= TELL_MS) {
+		told->since_ms = now;
+		told->lines = 0;
+	}
+	if (told->lines >= most) {
+		told->left_out++;
+		return false;
+	}
+	told->lines++;
+	return true;
+}
+
+/* how many were left out since the last line */
+static uint32_t
+left_out(struct wex_told *told)
+{
+	uint32_t count = told->left_out;
+	told->left_out = 0;
+	return count;
 }
 
 static bool
@@ -126,13 +155,19 @@ handle_look(void *data)
 	/*
 	 * Nested in another display the signal rightly stays away while the window there is hidden, so only for real
 	 * screens and for the tests' ones. allow_reconfiguration: this commit waits for a flip that is still under way
-	 * and takes its place, where an ordinary one would be refused.
+	 * and takes its place, where an ordinary one would be refused. If the flip was only very late (a graphics card
+	 * that hung, a virtual machine that was paused), a real screen may flicker once: a fair price after 2.5 s
+	 * without a picture.
 	 */
 	if (wlr_output_is_drm(wlr_output) || wlr_output_is_headless(wlr_output)) {
-		wlr_log(WLR_ERROR, "%s: a frame is wanted and none has come for %d ms (%s, %lld ms after the last one); starting again",
-			wlr_output->name, LOOK_MS + SECOND_LOOK_MS,
-			wlr_output->frame_pending ? "the signal of the last one is missing" : "nothing is under way",
-			output->watch.last_ms ? (long long)(now_ms() - output->watch.last_ms) : -1LL);
+		if (may_tell(&output->watch.restarted, 1)) {
+			wlr_log(WLR_ERROR, "%s: a frame is wanted and none has come for %d ms (%s, %lld ms after the last one); starting again"
+				" (%u times more since the last such line)",
+				wlr_output->name, LOOK_MS + SECOND_LOOK_MS,
+				wlr_output->frame_pending ? "the signal of the last one is missing" : "nothing is under way",
+				output->watch.last_ms ? (long long)(now_ms() - output->watch.last_ms) : -1LL,
+				left_out(&output->watch.restarted));
+		}
 		wlr_output->frame_pending = false;
 		output->pending.allow_reconfiguration = true;
 		wlr_output_schedule_frame(wlr_output);
@@ -183,11 +218,11 @@ void
 frame_watch_output_result(struct output *output, bool taken)
 {
 	if (taken) {
-		if (output->watch.refused) {
+		if (output->watch.refused && output->watch.told_refused) {
 			wlr_log(WLR_ERROR, "%s: a frame is taken again, after %u refused ones in %lld ms", output->wlr_output->name,
 				output->watch.refused, (long long)(now_ms() - output->watch.refused_ms));
-			output->watch.refused = 0;
 		}
+		output->watch.refused = 0;
 		return;
 	}
 	if (session_away(output->server)) {
@@ -195,7 +230,11 @@ frame_watch_output_result(struct output *output, bool taken)
 	}
 	if (!output->watch.refused++) {
 		output->watch.refused_ms = now_ms();
-		wlr_log(WLR_ERROR, "%s: the screen refused a frame; trying again", output->wlr_output->name);
+		output->watch.told_refused = may_tell(&output->watch.refusals, 1);
+		if (output->watch.told_refused) {
+			wlr_log(WLR_ERROR, "%s: the screen refused a frame; trying again (%u times more since the last such line)",
+				output->wlr_output->name, left_out(&output->watch.refusals));
+		}
 	}
 	/* 16 ms, then twice as long each time, up to a second */
 	output->watch.retry = true;
@@ -238,7 +277,10 @@ view_missing(struct view *view)
 	if (view->minimized || view->shaded) {
 		return NULL;
 	}
-	/* Explorer and its programs hide windows, cover them and put them outside the screens, all on purpose */
+	/*
+	 * Explorer and its programs hide windows, cover them and put them outside the screens, all on purpose. "Hidden" is no
+	 * fault either when the window is on another workspace or the screen is locked.
+	 */
 	bool own = !view_is_wex(view);
 	int x, y;
 	if (!wlr_scene_node_coords(&view->scene_tree->node, &x, &y)) {
@@ -260,12 +302,19 @@ static int
 handle_view_look(void *data)
 {
 	struct view *view = data;
+	static struct wex_told told;
 	const char *missing = session_away(view->server) ? NULL : view_missing(view);
-	if (missing) {
-		wlr_log(WLR_ERROR, "a window is not shown %d s after its start: %s (%s, \"%s\", %dx%d at %d,%d on %s)",
-			VIEW_MS / 1000, missing, view_get_string_prop(view, "app_id"), view_get_string_prop(view, "title"),
+	if (missing && may_tell(&told, VIEW_LINES)) {
+		uint32_t id = 0;
+#if HAVE_XWAYLAND
+		if (view->type == LAB_XWAYLAND_VIEW) {
+			id = xwayland_surface_from_view(view)->window_id;
+		}
+#endif
+		wlr_log(WLR_ERROR, "a window is not shown %d s after its start: %s (program \"%s\", X11 window 0x%x, %dx%d at %d,%d on %s;"
+			" %u more left out)", VIEW_MS / 1000, missing, view_get_string_prop(view, "app_id"), id,
 			view->current.width, view->current.height, view->current.x, view->current.y,
-			view->output ? view->output->wlr_output->name : "no screen");
+			view->output ? view->output->wlr_output->name : "no screen", left_out(&told));
 	}
 	return 0;
 }

@@ -64,5 +64,12 @@ touch "$XDG_RUNTIME_DIR/unmapped"; window 00ffff 500 100 usual; sleep 6.5
 [ ! -e "$XDG_RUNTIME_DIR/unmapped" ] || bad "not shown: the window was not held back (the step proves nothing)"
 said "not shown" "a window is not shown 5 s after its start: it has a picture and is not mapped"
 
+touch "$XDG_RUNTIME_DIR/flicker"; lines=$(grep -c ERROR "$LOG"); frames=$(frames)
+for ((i = 0; i < 40; i++)); do window ffffff $((i * 10)) 400; sleep 0.05; done; sleep 1
+rm "$XDG_RUNTIME_DIR/flicker"; frames=$(($(frames) - frames)); lines=$(($(grep -c ERROR "$LOG") - lines))
+[ "$frames" -ge 10 ] || bad "every second frame refused: only $frames frames (the step proves nothing)"
+[ "$lines" -le 2 ] && ok "every second frame refused: $lines lines in the log for $frames frames" || bad "every second frame refused: $lines lines in the log"
+grep -q "late pair" "$LOG" && bad "the log names the title of a window" || ok "no title of a window in the log"
+
 [ "$rc" = 0 ] && echo "PASS frame watch" || echo "FAIL frame watch"
 exit "$rc"

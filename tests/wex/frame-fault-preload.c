@@ -3,6 +3,7 @@
  * frame-fault-preload.c: loaded into the compositor (LD_PRELOAD) by run-frame-watch.sh; faults of a screen, asked for by
  * files in $XDG_RUNTIME_DIR:
  *   refuse    every frame is refused while the file is there
+ *   flicker   every second frame is refused while the file is there
  *   lost      the next frame is taken, but the signal that it is shown never comes (once; removes the file)
  *   unmapped  the next surface with a picture is not mapped (once; removes the file)
  */
@@ -36,7 +37,8 @@ wlr_output_commit_state(struct wlr_output *output, const struct wlr_output_state
 {
 	bool (*real)(struct wlr_output *, const struct wlr_output_state *) =
 		(bool (*)(struct wlr_output *, const struct wlr_output_state *))dlsym(RTLD_NEXT, "wlr_output_commit_state");
-	if (asked("refuse", false)) {
+	static unsigned int frames;
+	if (asked("refuse", false) || (asked("flicker", false) && (state->committed & WLR_OUTPUT_STATE_BUFFER) && frames++ % 2)) {
 		return false;
 	}
 	if ((state->committed & WLR_OUTPUT_STATE_BUFFER) && asked("lost", true)) {

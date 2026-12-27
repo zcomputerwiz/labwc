@@ -3,7 +3,8 @@
  * late-pair-client.c: X11 windows that are painted once and then stand still, for run-late-pair.sh: a usual one
  * (red, 200x150) and, past the window manager, as menus are, one at 400,300 (green, 120x90) and one that is shown, taken
  * back and shown again at once at 100,400 (blue, 60x50). Between them windows that go again at once or 20 ms later, as a
- * tooltip may (yellow): none of them may stay.
+ * tooltip may (yellow): none of them may stay. Two change sides while they are shown: one that the window manager had (orange,
+ * 70x40), one that it gets (cyan, 150x60).
  *
  * late-pair-client COLOR X Y [usual]: one window of 100x80 (run-frame-watch.sh), past the window manager without "usual".
  */
@@ -21,6 +22,7 @@ show(xcb_connection_t *conn, xcb_screen_t *screen, uint32_t color, int x, int y,
 	xcb_create_window(conn, XCB_COPY_FROM_PARENT, window, screen->root, x, y, width, height, 0,
 		XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT
 		| XCB_CW_EVENT_MASK, values);
+	xcb_change_property(conn, XCB_PROP_MODE_REPLACE, window, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, 9, "late pair");
 	xcb_map_window(conn, window);
 	xcb_flush(conn);
 	/* a window manager maps a usual window later: taken back before that, it would be shown after it has gone */
@@ -31,6 +33,16 @@ show(xcb_connection_t *conn, xcb_screen_t *screen, uint32_t color, int x, int y,
 		free(event);
 	}
 	return window;
+}
+
+/* the compositor hears of it with the next change of place */
+static void
+change_side(xcb_connection_t *conn, xcb_window_t window, uint32_t past_wm, uint32_t y)
+{
+	xcb_change_window_attributes(conn, window, XCB_CW_OVERRIDE_REDIRECT, &past_wm);
+	uint32_t place[] = { 900, y };
+	xcb_configure_window(conn, window, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, place);
+	xcb_flush(conn);
 }
 
 int
@@ -61,6 +73,13 @@ main(int argc, char **argv)
 	xcb_unmap_window(conn, again);
 	xcb_map_window(conn, again);
 	xcb_flush(conn);
+	xcb_window_t leaves = show(conn, screen, 0xff8000, 300, 100, 70, 40, 0);
+	xcb_window_t comes = show(conn, screen, 0x00ffff, 300, 200, 150, 60, 1);
+	sleep(1);
+	change_side(conn, leaves, 1, 400);
+	change_side(conn, comes, 0, 500);
+	sleep(1);	/* the window manager puts it in the middle, as a new one; there it would cover the red one */
+	change_side(conn, comes, 0, 500);
 	pause();
 	return 0;
 }
