@@ -771,6 +771,20 @@ handle_manager_get_exclusive(struct wl_client *client, struct wl_resource *resou
 	wex_exclusive_request(manager->server, client, 1, id);
 }
 
+static void
+handle_manager_get_pointer_position(struct wl_client *client, struct wl_resource *resource, uint32_t id)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	struct wlr_cursor *cursor = manager->server->seat.cursor;
+	struct wl_resource *position = wl_resource_create(client, &wex_pointer_position_v1_interface, 1, id);
+	if (!position) {
+		wl_client_post_no_memory(client);
+		return;
+	}
+	wex_pointer_position_v1_send_position(position, wl_fixed_from_double(cursor->x), wl_fixed_from_double(cursor->y));
+	wl_resource_destroy(position);
+}
+
 static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.destroy = handle_manager_destroy,
 	.get_window = handle_manager_get_window,
@@ -786,6 +800,7 @@ static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.get_surface_effects = handle_manager_get_surface_effects,
 	.set_frame_events = handle_manager_set_frame_events,
 	.get_exclusive = handle_manager_get_exclusive,
+	.get_pointer_position = handle_manager_get_pointer_position,
 };
 
 static void
@@ -4733,7 +4748,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 24, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 25, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

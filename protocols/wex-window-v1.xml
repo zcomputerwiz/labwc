@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="24">
+  <interface name="wex_window_manager_v1" version="25">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -300,6 +300,28 @@
       </description>
       <arg name="id" type="new_id" interface="wex_exclusive_v1"/>
     </request>
+    <request name="get_pointer_position" since="25">
+      <description summary="where the pointer is, also over windows of other clients">
+        A client learns of the pointer only while it is over one of its
+        surfaces. Win32 programs may ask at any time (GetCursorPos): a taskbar
+        that hides itself has to know that the pointer has left it for the
+        window of a Linux program. The answer is the one event of the new
+        object, sent at once.
+      </description>
+      <arg name="id" type="new_id" interface="wex_pointer_position_v1"/>
+    </request>
+  </interface>
+
+  <interface name="wex_pointer_position_v1" version="1">
+    <description summary="the answer to get_pointer_position">
+      The object is gone for the compositor after its event, as a wl_callback
+      is; the client destroys its proxy.
+    </description>
+    <event name="position">
+      <description summary="the pointer, in the layout of the outputs (logical coordinates)"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </event>
   </interface>
 
   <interface name="wex_exclusive_v1" version="1">
