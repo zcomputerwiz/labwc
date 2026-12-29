@@ -1061,6 +1061,8 @@ server_finish(struct server *server)
 	}
 	wl_display_destroy_clients(server->wl_display);
 	wex_exclusive_finish(server);
+	/* a signal of the backend, which is gone after the next line */
+	wl_list_remove(&server->seat.new_input.link);
 	wlr_backend_destroy(server->backend);
 	wlr_allocator_destroy(server->allocator);
 	wlr_renderer_destroy(server->renderer);
