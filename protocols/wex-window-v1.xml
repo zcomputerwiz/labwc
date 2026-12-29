@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="25">
+  <interface name="wex_window_manager_v1" version="26">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -451,7 +451,7 @@
       <entry name="normal" value="0" summary="normal application window"/>
       <entry name="topmost" value="1" summary="above normal windows"/>
       <entry name="desktop" value="2" summary="below everything, not in window cycling"/>
-      <entry name="shell" value="3" summary="above topmost, not in window cycling"/>
+      <entry name="shell" value="3" summary="one stack with topmost (above it before version 26), not in window cycling"/>
     </enum>
 
     <enum name="edge">

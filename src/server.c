@@ -864,8 +864,6 @@ server_init(struct server *server)
 	server->view_tree = wlr_scene_tree_create(&server->scene->tree);
 	server->view_tree_always_on_top = wlr_scene_tree_create(&server->scene->tree);
 	server->xdg_popup_tree = wlr_scene_tree_create(&server->scene->tree);
-	server->shell_tree = wlr_scene_tree_create(&server->scene->tree);
-	wlr_scene_node_place_above(&server->shell_tree->node, &server->xdg_popup_tree->node);
 #if HAVE_XWAYLAND
 	server->unmanaged_tree = wlr_scene_tree_create(&server->scene->tree);
 #endif

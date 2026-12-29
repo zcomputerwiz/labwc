@@ -108,9 +108,6 @@ get_special(struct server *server, struct wlr_scene_node *node)
 	if (node == &server->view_tree_always_on_bottom->node) {
 		return "server->always_on_bottom";
 	}
-	if (node == &server->shell_tree->node) {
-		return "server->shell_tree";
-	}
 	if (node == &server->view_tree_always_on_top->node) {
 		return "server->always_on_top";
 	}
