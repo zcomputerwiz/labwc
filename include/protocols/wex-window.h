@@ -266,4 +266,7 @@ void wex_scene_commit_resize(struct wex_window *frame, uint32_t serial,
 void wex_scene_cancel_resize(struct wex_window *frame, uint32_t serial);
 void wex_scene_capture_lost(struct wex_scene *scene);
 
+/* the program set or removed the icon of its window */
+void wex_window_icon_changed(struct view *view);
+
 #endif /* LABWC_PROTOCOLS_WEX_WINDOW_H */

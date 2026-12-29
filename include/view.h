@@ -304,6 +304,7 @@ struct view {
 	struct lab_zone_item *zone_item;
 	bool zone_positioned;
 	struct wex_window *wex_window;
+	struct lab_toplevel_icon *toplevel_icon; /* set by the program (xdg-toplevel-icon-v1), or NULL */
 	char wex_foreign_token[33]; /* native view lifetime, shared across observers */
 	struct wex_window *wex_foreign_frame; /* prepared reservation, no scene adoption */
 	uint32_t wex_geometry_serial; /* configure_foreign serial this geometry answers, or 0 */

@@ -63,7 +63,7 @@ if not get_option('scenefx').disabled()
   wayland_server_version = '>=1.23'
 endif
 wayland_server = dependency('wayland-server', version: wayland_server_version)
-wayland_protos = dependency('wayland-protocols', version: '>=1.35')
+wayland_protos = dependency('wayland-protocols', version: '>=1.37')
 xkbcommon = dependency('xkbcommon')
 xcb = dependency('xcb', required: get_option('xwayland'))
 xcb_icccm = dependency('xcb-icccm', required: get_option('xwayland'))

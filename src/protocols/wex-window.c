@@ -22,6 +22,7 @@
 #include <wlr/util/log.h>
 #include "protocols/wex-surface.h"
 #include "protocols/wex-exclusive.h"
+#include "protocols/toplevel-icon.h"
 #include "protocols/wex-window.h"
 #include "wex-shadow.h"
 #include "protocols/xx-zones.h"
@@ -620,6 +621,7 @@ handle_manager_get_foreign(struct wl_client *client,
 	uint32_t manager_version = wl_resource_get_version(resource);
 	foreign->resource = wl_resource_create(client,
 		&wex_foreign_window_v1_interface,
+		manager_version >= 27 ? 27 :
 		manager_version >= 24 ? 24 :
 		manager_version >= 20 ? 20 :
 		manager_version >= 18 ? 18 :
@@ -785,6 +787,48 @@ handle_manager_get_pointer_position(struct wl_client *client, struct wl_resource
 	wl_resource_destroy(position);
 }
 
+static struct wex_window *find_window_handle(struct wex_window_manager *manager, const char *handle);
+
+static void
+handle_manager_get_window_icon(struct wl_client *client, struct wl_resource *resource, uint32_t id,
+		const char *handle, uint32_t size)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	struct wl_resource *icon = wl_resource_create(client, &wex_window_icon_v1_interface, 1, id);
+	if (!icon) {
+		wl_client_post_no_memory(client);
+		return;
+	}
+	struct wex_window *win = find_window_handle(manager, handle);
+	struct view *found = win ? win->view : NULL, *view;
+	if (!found && *handle) {
+		wl_list_for_each(view, &manager->server->views, link) {
+			if (!strcmp(view->wex_foreign_token, handle)) {
+				found = view;
+				break;
+			}
+		}
+	}
+	lab_toplevel_icon_send(found, icon, size);
+	wex_window_icon_v1_send_done(icon);
+	wl_resource_destroy(icon);
+}
+
+void
+wex_window_icon_changed(struct view *view)
+{
+	struct wex_window_manager *manager = view->server->wex_window_manager;
+	struct wex_foreign_window *foreign;
+	if (!manager) {
+		return;
+	}
+	wl_list_for_each(foreign, &manager->foreign_windows, link) {
+		if (foreign->view == view && wl_resource_get_version(foreign->resource) >= 27) {
+			wex_foreign_window_v1_send_icon_changed(foreign->resource);
+		}
+	}
+}
+
 static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.destroy = handle_manager_destroy,
 	.get_window = handle_manager_get_window,
@@ -801,6 +845,7 @@ static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.set_frame_events = handle_manager_set_frame_events,
 	.get_exclusive = handle_manager_get_exclusive,
 	.get_pointer_position = handle_manager_get_pointer_position,
+	.get_window_icon = handle_manager_get_window_icon,
 };
 
 static void
@@ -4752,7 +4797,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 26, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 27, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

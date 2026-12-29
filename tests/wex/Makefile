@@ -19,7 +19,8 @@ PROTO_GEN_C = \
 	wlr-virtual-pointer-unstable-v1-protocol.c \
 	virtual-keyboard-unstable-v1-protocol.c \
 	fractional-scale-v1-protocol.c \
-	ext-session-lock-v1-protocol.c
+	ext-session-lock-v1-protocol.c \
+	xdg-toplevel-icon-v1-protocol.c
 
 PROTO_GEN_H = \
 	xx-zones-v1-client-protocol.h \
@@ -32,7 +33,8 @@ PROTO_GEN_H = \
 	wlr-virtual-pointer-unstable-v1-client-protocol.h \
 	virtual-keyboard-unstable-v1-client-protocol.h \
 	fractional-scale-v1-client-protocol.h \
-	ext-session-lock-v1-client-protocol.h
+	ext-session-lock-v1-client-protocol.h \
+	xdg-toplevel-icon-v1-client-protocol.h
 
 PROTO_OBJS = $(PROTO_GEN_C:.c=.o)
 COMMON_OBJS = shm-common.o $(PROTO_OBJS)
@@ -42,7 +44,7 @@ CONSENT_PROTO = input-method-unstable-v2 wlr-screencopy-unstable-v1 wlr-layer-sh
 CONSENT_GEN_H = $(CONSENT_PROTO:=-client-protocol.h)
 CONSENT_OBJS = $(CONSENT_PROTO:=-protocol.o)
 
-TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client late-place-client shell-keys-client lock-drag-client consent-client
+TARGETS = zones-client stack-client alpha-client warp-client policy-client handle-client foreign-client corner-client frame-client surface-effects-client geometry-source-client scale-edge-client zone-cycles-client zone-orphan-client late-place-client shell-keys-client lock-drag-client consent-client icon-client
 
 all: $(TARGETS)
 
@@ -88,6 +90,12 @@ ext-session-lock-v1-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/staging/ext-sess
 	$(WAYLAND_SCANNER) client-header $< $@
 
 ext-session-lock-v1-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/staging/ext-session-lock/ext-session-lock-v1.xml
+	$(WAYLAND_SCANNER) private-code $< $@
+
+xdg-toplevel-icon-v1-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml
+	$(WAYLAND_SCANNER) client-header $< $@
+
+xdg-toplevel-icon-v1-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml
 	$(WAYLAND_SCANNER) private-code $< $@
 
 xdg-shell-client-protocol.h: $(WAYLAND_PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xml
@@ -151,6 +159,9 @@ zones-client: zones-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 stack-client: stack-client.o $(COMMON_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
+icon-client: icon-client.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 handle-client: handle-client.o $(COMMON_OBJS)

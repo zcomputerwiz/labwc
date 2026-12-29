@@ -7,6 +7,7 @@ labwc_sources += files(
   'wex-shadow.c',
   'wex-surface.c',
   'pointer-warp.c',
+  'toplevel-icon.c',
 )
 
 subdir('cosmic_workspaces')

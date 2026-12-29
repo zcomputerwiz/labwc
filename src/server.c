@@ -45,6 +45,7 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 #include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "protocols/pointer-warp.h"
+#include "protocols/toplevel-icon.h"
 #include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <signal.h>
 #include <string.h>
@@ -395,6 +396,7 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
 		"wp_single_pixel_buffer_manager_v1",
 		"wp_fractional_scale_manager_v1",
 		"wp_tearing_control_manager_v1",
+		"xdg_toplevel_icon_manager_v1",
 		"zwp_tablet_manager_v2",
 		"zxdg_importer_v1",
 		"zxdg_importer_v2",
@@ -990,6 +992,7 @@ server_init(struct server *server)
 	wex_exclusive_init(server);
 	server->alpha_modifier = wlr_alpha_modifier_v1_create(server->wl_display);
 	lab_pointer_warp_manager_init(server);
+	lab_toplevel_icon_init(server);
 
 	/* These get cleaned up automatically on display destroy */
 	struct wlr_xdg_foreign_registry *registry =

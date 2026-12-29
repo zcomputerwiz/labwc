@@ -60,6 +60,9 @@ fi
 run_check "Shared handles across three clients and layer/lifetime invariants" \
     python3 "$SCRIPT_DIR/check-handles.py"
 
+run_check "Icons of windows: xdg-toplevel-icon-v1 and get_window_icon (BGFX-28)" \
+    "$SCRIPT_DIR/icon-client"
+
 run_check "Native supplemental observation, controls and lifetime" \
     "$SCRIPT_DIR/foreign-client"
 run_check "Native maximum constraints, live updates and old observers" \

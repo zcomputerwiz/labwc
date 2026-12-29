@@ -26,6 +26,7 @@
 #include "ssd.h"
 #include "view.h"
 #include "protocols/xx-zones.h"
+#include "protocols/toplevel-icon.h"
 #include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "window-rules.h"
@@ -2762,6 +2763,7 @@ view_destroy(struct view *view)
 	}
 
 	wex_exclusive_view_destroyed(view);
+	lab_toplevel_icon_view_destroyed(view);
 
 	if (server->active_view == view) {
 		server->active_view = NULL;
