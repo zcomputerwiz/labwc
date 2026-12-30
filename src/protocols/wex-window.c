@@ -22,6 +22,7 @@
 #include <wlr/util/log.h>
 #include "protocols/wex-surface.h"
 #include "protocols/wex-exclusive.h"
+#include "protocols/toplevel-icon.h"
 #include "protocols/wex-window.h"
 #include "wex-shadow.h"
 #include "protocols/xx-zones.h"
@@ -620,6 +621,7 @@ handle_manager_get_foreign(struct wl_client *client,
 	uint32_t manager_version = wl_resource_get_version(resource);
 	foreign->resource = wl_resource_create(client,
 		&wex_foreign_window_v1_interface,
+		manager_version >= 27 ? 27 :
 		manager_version >= 24 ? 24 :
 		manager_version >= 20 ? 20 :
 		manager_version >= 18 ? 18 :
@@ -771,6 +773,62 @@ handle_manager_get_exclusive(struct wl_client *client, struct wl_resource *resou
 	wex_exclusive_request(manager->server, client, 1, id);
 }
 
+static void
+handle_manager_get_pointer_position(struct wl_client *client, struct wl_resource *resource, uint32_t id)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	struct wlr_cursor *cursor = manager->server->seat.cursor;
+	struct wl_resource *position = wl_resource_create(client, &wex_pointer_position_v1_interface, 1, id);
+	if (!position) {
+		wl_client_post_no_memory(client);
+		return;
+	}
+	wex_pointer_position_v1_send_position(position, wl_fixed_from_double(cursor->x), wl_fixed_from_double(cursor->y));
+	wl_resource_destroy(position);
+}
+
+static struct wex_window *find_window_handle(struct wex_window_manager *manager, const char *handle);
+
+static void
+handle_manager_get_window_icon(struct wl_client *client, struct wl_resource *resource, uint32_t id,
+		const char *handle, uint32_t size)
+{
+	struct wex_window_manager *manager = wl_resource_get_user_data(resource);
+	struct wl_resource *icon = wl_resource_create(client, &wex_window_icon_v1_interface, 1, id);
+	if (!icon) {
+		wl_client_post_no_memory(client);
+		return;
+	}
+	struct wex_window *win = find_window_handle(manager, handle);
+	struct view *found = win ? win->view : NULL, *view;
+	if (!found && *handle) {
+		wl_list_for_each(view, &manager->server->views, link) {
+			if (!strcmp(view->wex_foreign_token, handle)) {
+				found = view;
+				break;
+			}
+		}
+	}
+	lab_toplevel_icon_send(found, icon, size);
+	wex_window_icon_v1_send_done(icon);
+	wl_resource_destroy(icon);
+}
+
+void
+wex_window_icon_changed(struct view *view)
+{
+	struct wex_window_manager *manager = view->server->wex_window_manager;
+	struct wex_foreign_window *foreign;
+	if (!manager) {
+		return;
+	}
+	wl_list_for_each(foreign, &manager->foreign_windows, link) {
+		if (foreign->view == view && wl_resource_get_version(foreign->resource) >= 27) {
+			wex_foreign_window_v1_send_icon_changed(foreign->resource);
+		}
+	}
+}
+
 static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.destroy = handle_manager_destroy,
 	.get_window = handle_manager_get_window,
@@ -786,6 +844,8 @@ static const struct wex_window_manager_v1_interface wex_manager_impl = {
 	.get_surface_effects = handle_manager_get_surface_effects,
 	.set_frame_events = handle_manager_set_frame_events,
 	.get_exclusive = handle_manager_get_exclusive,
+	.get_pointer_position = handle_manager_get_pointer_position,
+	.get_window_icon = handle_manager_get_window_icon,
 };
 
 static void
@@ -795,7 +855,7 @@ handle_wex_window_destroy(struct wl_client *client, struct wl_resource *resource
 }
 
 /* set_topmost (v21): a shell window that is not topmost on its output stacks in the workspace like a normal window (Wine's
- * z-order requests apply to it), below a full-screen view that covers it; topmost, it is in the shell tree above everything */
+ * z-order requests apply to it), below a full-screen view that covers it; topmost, it is among the topmost windows */
 static bool
 win_not_topmost(const struct wex_window *win)
 {
@@ -811,11 +871,15 @@ win_not_topmost(const struct wex_window *win)
 	return false;
 }
 
-/* the layer the stacking requests compare */
+/* The layer the stacking requests compare. A shell window that is topmost is one of the topmost windows, as the taskbar is on
+ * Windows: the one raised last is in front (BINT-66). */
 static uint32_t
 win_stack_layer(const struct wex_window *win)
 {
-	return win_not_topmost(win) ? WEX_WINDOW_V1_LAYER_NORMAL : win->layer;
+	if (win->layer != WEX_WINDOW_V1_LAYER_SHELL) {
+		return win->layer;
+	}
+	return win_not_topmost(win) ? WEX_WINDOW_V1_LAYER_NORMAL : WEX_WINDOW_V1_LAYER_TOPMOST;
 }
 
 static void
@@ -825,7 +889,7 @@ restack_shell(struct wex_window *win)
 		return;
 	}
 	struct server *server = win->manager->server;
-	struct wlr_scene_tree *want = server->shell_tree;
+	struct wlr_scene_tree *want = server->view_tree_always_on_top;
 	if (win_not_topmost(win)) {
 		struct workspace *workspace = win->view->workspace
 			? win->view->workspace : server->workspaces.current;
@@ -834,11 +898,11 @@ restack_shell(struct wex_window *win)
 		}
 	}
 	if (win->view->scene_tree->node.parent != want) {
-		wlr_log(WLR_DEBUG, "wex: shell window %s", want == server->shell_tree ? "topmost" : "not topmost");
+		wlr_log(WLR_DEBUG, "wex: shell window %s", want == server->view_tree_always_on_top ? "topmost" : "not topmost");
 		wlr_scene_node_reparent(&win->view->scene_tree->node, want);
 		/* a taskbar that is not topmost exists because a window covers it: the bottom of the normal stack is right for it,
 		 * and the stacking requests of the shell put it exactly where Wine's order has it when there is an addressable sibling */
-		if (want != server->shell_tree) {
+		if (want != server->view_tree_always_on_top) {
 			wlr_scene_node_lower_to_bottom(&win->view->scene_tree->node);
 		}
 		wex_exclusive_place_view(win->view);
@@ -1004,7 +1068,7 @@ place_in_layer(struct wex_window *win)
 		break;
 	case WEX_WINDOW_V1_LAYER_SHELL:
 		wlr_scene_node_reparent(&win->view->scene_tree->node,
-			server->shell_tree);
+			server->view_tree_always_on_top);
 		restack_shell(win);   /* not topmost on its output: the set is kept across set_layer */
 		view_set_ssd_mode(win->view, LAB_SSD_MODE_NONE);
 		break;
@@ -4733,7 +4797,7 @@ wex_window_manager_init(struct server *server)
 	wl_list_init(&manager->manager_resources);
 
 	manager->global = wl_global_create(server->wl_display,
-		&wex_window_manager_v1_interface, 24, manager, handle_wex_manager_bind);
+		&wex_window_manager_v1_interface, 27, manager, handle_wex_manager_bind);
 	if (!manager->global) {
 		wlr_log(WLR_ERROR, "failed to create wex_window_manager_v1 global");
 		free(manager);

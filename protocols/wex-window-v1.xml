@@ -29,7 +29,7 @@
     for shell components (taskbars), and activation without tokens.
   </description>
 
-  <interface name="wex_window_manager_v1" version="24">
+  <interface name="wex_window_manager_v1" version="27">
     <description summary="manager interface for privileged window controls">
       Allows obtaining a wex_window_v1 interface for an xdg_toplevel.
       Only advertised to privileged clients on the wex-shell socket.
@@ -300,6 +300,61 @@
       </description>
       <arg name="id" type="new_id" interface="wex_exclusive_v1"/>
     </request>
+    <request name="get_pointer_position" since="25">
+      <description summary="where the pointer is, also over windows of other clients">
+        A client learns of the pointer only while it is over one of its
+        surfaces. Win32 programs may ask at any time (GetCursorPos): a taskbar
+        that hides itself has to know that the pointer has left it for the
+        window of a Linux program. The answer is the one event of the new
+        object, sent at once.
+      </description>
+      <arg name="id" type="new_id" interface="wex_pointer_position_v1"/>
+    </request>
+    <request name="get_window_icon" since="27">
+      <description summary="the icon a program gave its window">
+        BGFX-28. The icon of any window, as the program set it with
+        xdg-toplevel-icon-v1: the shell shows it on the taskbar and in Alt+Tab.
+        window is the handle of a wex_window_v1 or the token of a
+        wex_foreign_window_v1. The answer is sent at once and ends with done;
+        a window without an icon, or one that is gone, has only done.
+      </description>
+      <arg name="id" type="new_id" interface="wex_window_icon_v1"/>
+      <arg name="window" type="string"/>
+      <arg name="size" type="uint" summary="the size it will be shown in, in pixels"/>
+    </request>
+  </interface>
+
+  <interface name="wex_window_icon_v1" version="1">
+    <description summary="the answer to get_window_icon">
+      The object is gone for the compositor after done; the client destroys its
+      proxy. A client uses the image if there is one, else the name.
+    </description>
+    <event name="name">
+      <description summary="the name of an icon in the icon theme"/>
+      <arg name="name" type="string"/>
+    </event>
+    <event name="image">
+      <description summary="the pixels of the icon">
+        The smallest picture the program gave that has at least the size asked
+        for, else its largest. The file holds size * size pixels, ARGB in the
+        byte order of the machine, premultiplied; it cannot be changed.
+      </description>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+    <event name="done"/>
+  </interface>
+
+  <interface name="wex_pointer_position_v1" version="1">
+    <description summary="the answer to get_pointer_position">
+      The object is gone for the compositor after its event, as a wl_callback
+      is; the client destroys its proxy.
+    </description>
+    <event name="position">
+      <description summary="the pointer, in the layout of the outputs (logical coordinates)"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </event>
   </interface>
 
   <interface name="wex_exclusive_v1" version="1">
@@ -429,7 +484,7 @@
       <entry name="normal" value="0" summary="normal application window"/>
       <entry name="topmost" value="1" summary="above normal windows"/>
       <entry name="desktop" value="2" summary="below everything, not in window cycling"/>
-      <entry name="shell" value="3" summary="above topmost, not in window cycling"/>
+      <entry name="shell" value="3" summary="one stack with topmost (above it before version 26), not in window cycling"/>
     </enum>
 
     <enum name="edge">
@@ -771,7 +826,7 @@
       <arg name="right" type="fixed"/><arg name="bottom" type="fixed"/>
     </request>
   </interface>
-  <interface name="wex_foreign_window_v1" version="24">
+  <interface name="wex_foreign_window_v1" version="27">
     <description summary="supplemental native window observation">
       A compositor-generated token identifies a native view for its lifetime,
       across privileged connections. Tokens are never reused for another view.
@@ -872,6 +927,11 @@
         (created from a manager bound at version 24 or later).
       </description>
       <arg name="x" type="int"/><arg name="y" type="int"/>
+    </event>
+    <event name="icon_changed" since="27">
+      <description summary="the program set or removed the icon of this window">
+        BGFX-28: ask again with wex_window_manager_v1.get_window_icon.
+      </description>
     </event>
   </interface>
 </protocol>

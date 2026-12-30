@@ -45,6 +45,7 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 #include "protocols/wex-exclusive.h"
 #include "protocols/wex-window.h"
 #include "protocols/pointer-warp.h"
+#include "protocols/toplevel-icon.h"
 #include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <signal.h>
 #include <string.h>
@@ -395,6 +396,7 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
 		"wp_single_pixel_buffer_manager_v1",
 		"wp_fractional_scale_manager_v1",
 		"wp_tearing_control_manager_v1",
+		"xdg_toplevel_icon_manager_v1",
 		"zwp_tablet_manager_v2",
 		"zxdg_importer_v1",
 		"zxdg_importer_v2",
@@ -864,8 +866,6 @@ server_init(struct server *server)
 	server->view_tree = wlr_scene_tree_create(&server->scene->tree);
 	server->view_tree_always_on_top = wlr_scene_tree_create(&server->scene->tree);
 	server->xdg_popup_tree = wlr_scene_tree_create(&server->scene->tree);
-	server->shell_tree = wlr_scene_tree_create(&server->scene->tree);
-	wlr_scene_node_place_above(&server->shell_tree->node, &server->xdg_popup_tree->node);
 #if HAVE_XWAYLAND
 	server->unmanaged_tree = wlr_scene_tree_create(&server->scene->tree);
 #endif
@@ -992,6 +992,7 @@ server_init(struct server *server)
 	wex_exclusive_init(server);
 	server->alpha_modifier = wlr_alpha_modifier_v1_create(server->wl_display);
 	lab_pointer_warp_manager_init(server);
+	lab_toplevel_icon_init(server);
 
 	/* These get cleaned up automatically on display destroy */
 	struct wlr_xdg_foreign_registry *registry =
@@ -1063,6 +1064,8 @@ server_finish(struct server *server)
 	}
 	wl_display_destroy_clients(server->wl_display);
 	wex_exclusive_finish(server);
+	/* a signal of the backend, which is gone after the next line */
+	wl_list_remove(&server->seat.new_input.link);
 	wlr_backend_destroy(server->backend);
 	wlr_allocator_destroy(server->allocator);
 	wlr_renderer_destroy(server->renderer);

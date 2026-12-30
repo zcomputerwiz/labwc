@@ -338,7 +338,6 @@ struct server {
 	/* cached blur of the desktop layer for Mica backdrops, created on first use */
 	struct wlr_scene_optimized_blur *mica_blur;
 #endif
-	struct wlr_scene_tree *shell_tree;
 	char *wex_socket_name;
 	const char *wex_native_socket_name; /* borrowed from wl_display */
 	bool wex_test_protocols; /* WEXCOMP_TEST_PROTOCOLS=1, headless only: see protocol_is_closed */

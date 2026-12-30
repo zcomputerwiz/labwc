@@ -620,7 +620,6 @@ void
 seat_finish(struct server *server)
 {
 	struct seat *seat = &server->seat;
-	wl_list_remove(&seat->new_input.link);
 	wl_list_remove(&seat->focus_change.link);
 
 	struct input *input, *next;
