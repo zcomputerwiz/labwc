@@ -539,8 +539,16 @@ cursor_update_common(struct server *server, struct cursor_context *ctx,
 		/*
 		 * Cursor is over an input-enabled client surface.  The
 		 * cursor image will be set by request_cursor_notify()
-		 * in response to the enter event.
+		 * in response to the enter event.  Until then, and if the
+		 * client sets none, it is the arrow and not what another
+		 * client has left there ("no drop" after a drag).
 		 */
+		struct wlr_surface *focused = wlr_seat->pointer_state.focused_surface;
+		if (seat->cursor_visible && focused && wl_resource_get_client(focused->resource)
+				!= wl_resource_get_client(ctx->surface->resource)) {
+			wlr_cursor_set_xcursor(seat->cursor, seat->xcursor_manager,
+				cursor_names[LAB_CURSOR_DEFAULT]);
+		}
 		wlr_seat_pointer_notify_enter(wlr_seat, ctx->surface,
 			ctx->sx, ctx->sy);
 		seat->server_cursor = LAB_CURSOR_CLIENT;
@@ -1289,6 +1297,14 @@ cursor_button(struct wl_listener *listener, void *data)
 				event->button, event->state);
 		}
 		cursor_finish_button_release(seat, event->button);
+		/*
+		 * The surface where the button was pressed kept the pointer
+		 * wherever it went.  Now the surface under it gets it, at once
+		 * and not with the next movement.
+		 */
+		if (!seat->seat->pointer_state.button_count) {
+			cursor_update_focus(seat->server);
+		}
 		break;
 	}
 }
