@@ -1635,6 +1635,17 @@ static void render_destroy(struct wl_client *client, struct wl_resource *resourc
 	wl_resource_destroy(resource);
 }
 
+/* The frame's own process makes render surfaces only of what lies above another process's window (winewayland): a title bar over
+ * an embedded web page, which may be attached again at any time. */
+static void raise_own_render_surfaces(struct wex_window *parent)
+{
+	struct wex_render_surface *render;
+	wl_list_for_each(render, &parent->manager->render_surfaces, link)
+		if (render->parent == parent && render->tree &&
+				wl_resource_get_client(render->resource) == wl_resource_get_client(parent->resource))
+			wlr_scene_node_raise_to_top(&render->tree->node);
+}
+
 static void render_set_parent(struct wl_client *client, struct wl_resource *resource,
 		const char *handle, int32_t x, int32_t y, int32_t width, int32_t height)
 {
@@ -1660,6 +1671,7 @@ static void render_set_parent(struct wl_client *client, struct wl_resource *reso
 		render->parent = parent;
 		render->parent_commit.notify = render_parent_commit;
 		wl_signal_add(&parent->view->surface->events.commit, &render->parent_commit);
+		if (client != wl_resource_get_client(parent->resource)) raise_own_render_surfaces(parent);
 	}
 	render->x = x; render->y = y; render->width = width; render->height = height;
 	wlr_scene_node_set_position(&render->tree->node, x, y);
